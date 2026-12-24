@@ -44,14 +44,32 @@
                       
                            
                                                            
-                                                               
+                                                                              
                    
+                        
+               
+                 
+                         
+                  
  
 
                        
                                                                                                                             
                                                                                                   
+                                                                                                
                         
+
+                                                                                                                                                                                                 
+                            
+                        
+                                                                     
+                                                                      
+                                                              
+                                            
+              
+                 
+ 
+                                                                                   
 
                        
                   
@@ -79,6 +97,15 @@
 
 const RULES_VERSION = '0.2.0';
 const RESOURCE_CAP = 5;
+const MAX_ROUNDS = 36;
+const SUMMON_PAWN_CAP = 10;
+/** Data-driven balance knobs (rollback = edit here). */
+const BALANCE = {
+  hostileEntryResource: 1,
+  ireneDefeatResourceLoss: 2,
+  tideInterval: 3,
+  beginnerTideInterval: 4,
+};
 
 const PIECE_NAMES                                          = {
   tribunal: { pawn: '守夜人', knight: '巡海騎士', bishop: '審判官', rook: '燈塔守衛', queen: '艾麗妮', king: '大審判官' },
@@ -88,10 +115,10 @@ const PIECE_NAMES                                          = {
 const SKILL_DEFS                                                                                                  = {
   tribunal: {
     pawn: { name: '結陣', cost: 1, cooldown: 2, desc: '解除一名相鄰友軍的受困' },
-    knight: { name: '提燈躍擊', cost: 1, cooldown: 2, desc: '把相鄰一格地板推向燈光' },
+    knight: { name: '提燈躍擊', cost: 1, cooldown: 3, desc: '把相鄰一格地板推向燈光' },
     bishop: { name: '標記判決', cost: 1, cooldown: 3, desc: '標記斜線上一名敵人，被吃時額外得燈火、受困加倍' },
-    rook: { name: '照亮航道', cost: 1, cooldown: 2, desc: '把直線相鄰一格地板推向燈光' },
-    queen: { name: '細劍與手炮', cost: 3, cooldown: 4, desc: '擊退相鄰敵人一格，或與相鄰友軍交換位置' },
+    rook: { name: '照亮航道', cost: 1, cooldown: 3, desc: '把直線相鄰一格地板推向燈光' },
+    queen: { name: '細劍與手炮', cost: 2, cooldown: 3, desc: '擊退相鄰敵人一格，或與相鄰友軍交換位置' },
     king: { name: '審判結界', cost: 2, cooldown: 3, desc: '解除一名友軍受困，並把其腳下地板推向燈光' },
   },
   seaborn: {
@@ -100,7 +127,7 @@ const SKILL_DEFS                                                                
     bishop: { name: '深海牽引', cost: 1, cooldown: 3, desc: '把斜線上一名棋子往海水方向拉一格' },
     rook: { name: '潮汐衝擊', cost: 1, cooldown: 2, desc: '震退相鄰敵人一格' },
     queen: { name: '漲潮產卵', cost: 3, cooldown: 4, desc: '擴張相鄰一格海水，或在相鄰海水空格召喚幼體' },
-    king: { name: '潮汐護盾', cost: 2, cooldown: 4, desc: '恢復核心護盾' },
+    king: { name: '潮汐護盾', cost: 2, cooldown: 5, desc: '恢復核心護盾' },
   },
 };
 
@@ -110,6 +137,33 @@ const TRAIT_NAMES                          = {
   keen: '敏銳（吃子額外得 1 資源）',
   guardian: '守護（相鄰友軍第一次受困被抵消）',
 };
+
+const CARD_DEFS                                               = [
+  { id: 'lantern-oil', name: '燈油補給', desc: '獲得 2 資源' },
+  { id: 'bright-verdict', name: '明光判令', desc: '把一格地板推向我方領地' },
+  { id: 'rescue-order', name: '救援令', desc: '解除一名友軍受困' },
+  { id: 'holy-shield', name: '聖盾護核', desc: '恢復我方核心護盾' },
+  { id: 'ebb-order', name: '退潮令', desc: '把一名敵人往其本陣推一格' },
+  { id: 'mark-order', name: '標記令', desc: '標記一名敵人' },
+  { id: 'reinforcement', name: '增援令', desc: '在我方領地空格召喚一名兵（上限 10）' },
+  { id: 'cooldown-reset', name: '冷卻重置', desc: '我方全體技能冷卻歸零' },
+  { id: 'steal-resource', name: '奪燈竊潮', desc: '從對手奪取 1 資源' },
+  { id: 'bind-verdict', name: '束縛判令', desc: '使一名敵人下回合受困' },
+  { id: 'swap-order', name: '移形換位', desc: '一名友軍與我方核心交換位置' },
+  { id: 'tide-reroute', name: '潮汐改道', desc: '把一格與左右相鄰格推向我方領地' },
+];
+                                                                                                                                                              
+function drawHand(seed        , turnIndex        )           {
+  const ids = CARD_DEFS.map((c) => c.id);
+  const hand           = [];
+  let h = (seed * 2654435761 + (turnIndex + 1) * 40503) >>> 0;
+  while (hand.length < 3) {
+    h = (h * 1664525 + 1013904223) >>> 0;
+    const id = ids[h % ids.length];
+    if (!hand.includes(id)) hand.push(id);
+  }
+  return hand;
+}
 
 const TRAIT_CYCLE            = ['brave', 'swift', 'keen', 'guardian'];
 const BACK_RANK              = ['rook', 'knight', 'bishop', 'queen', 'king', 'bishop', 'knight', 'rook'];
@@ -138,7 +192,7 @@ function makePiece(side      , type           , x        , y        , index     
   };
 }
 
-function createGame(difficulty             = 'normal')            {
+function createGame(difficulty             = 'normal', options              = {})            {
   const terrain              = [];
   for (let y = 0; y < 8; y++) {
     const row            = [];
@@ -169,26 +223,70 @@ function createGame(difficulty             = 'normal')            {
   } else if (difficulty === 'normal') {
     remove((p) => p.side === 'seaborn' && p.type === 'knight' && p.x === 6);
   }
+  const setup = options.setup;
+  let finalPieces = pieces;
+  if (setup?.pieces) {
+    finalPieces = setup.pieces.map((sp, i) => {
+      const piece = makePiece(sp.side, sp.type, sp.x, sp.y, 500 + i);
+      piece.hasMoved = sp.hasMoved ?? true;
+      if (sp.shield !== undefined) piece.shield = sp.shield;
+      if (sp.cooldown) piece.cooldown = sp.cooldown;
+      if (sp.marked) piece.marked = true;
+      if (sp.trait) piece.trait = sp.trait;
+      if (sp.trapped) piece.trappedUntil = sp.side === (setup?.turn ?? 'tribunal') ? (setup?.turn === 'seaborn' ? 1 : 0) : (setup?.turn === 'seaborn' ? 2 : 1);
+      return piece;
+    });
+  }
+  if (setup?.remove) {
+    for (const r of setup.remove) {
+      const p = finalPieces.find((q) => q.alive && q.side === r.side && q.type === r.type &&
+        (r.x === undefined || q.x === r.x) && (r.y === undefined || q.y === r.y));
+      if (p) p.alive = false;
+    }
+  }
+  if (setup?.terrainRows) {
+    setup.terrainRows.forEach((row, y) => {
+      [...row].forEach((ch, x) => { terrain[y][x] = ch === 'L' ? 'light' : ch === 'S' ? 'sea' : 'normal'; });
+    });
+  }
+  if (setup?.terrainCells) for (const c of setup.terrainCells) terrain[c.y][c.x] = c.terrain;
   return {
     version: RULES_VERSION,
     difficulty,
-    turn: 'tribunal',
+    turn: setup?.turn ?? 'tribunal',
     phase: 'move',
-    round: 1,
-    turnIndex: 0,
-    pieces,
+    round: setup?.round ?? 1,
+    turnIndex: (setup?.turn === 'seaborn' ? 1 : 0),
+    pieces: finalPieces,
     terrain,
-    resources: { tribunal: 3, seaborn: difficulty === 'challenge' ? 3 : difficulty === 'beginner' ? 1 : 2 },
+    resources: {
+      tribunal: setup?.resources?.tribunal ?? 3,
+      seaborn: setup?.resources?.seaborn ?? (difficulty === 'challenge' ? 3 : difficulty === 'beginner' ? 1 : 2),
+    },
     winner: null,
     endReason: null,
     pendingTide: null,
-    stats: { trapped: 0, captures: 0, skills: 0 },
+    stats: { trapped: 0, captures: 0, skills: 0, cards: 0 },
     log: [],
+    cardsEnabled: !!options.cards,
+    seed: options.seed ?? 20261225,
+    hand: options.cards ? drawHand(options.seed ?? 20261225, setup?.turn === 'seaborn' ? 1 : 0) : [],
+    ireneDefeated: false,
+    summons: 0,
   };
 }
 
 function cloneState(state           )            {
-  return (typeof structuredClone === 'function' ? structuredClone(state) : JSON.parse(JSON.stringify(state)))             ;
+  return {
+    ...state,
+    pieces: state.pieces.map((p) => ({ ...p })),
+    terrain: state.terrain.map((row) => [...row]),
+    resources: { ...state.resources },
+    pendingTide: state.pendingTide ? { ...state.pendingTide } : null,
+    stats: { ...state.stats },
+    log: [...state.log],
+    hand: [...state.hand],
+  };
 }
 function pieceAt(state           , x        , y        )               {
   return state.pieces.find((p) => p.alive && p.x === x && p.y === y) || null;
@@ -400,6 +498,11 @@ function executeMove(state           , move      , event                        
 
   if (target) {
     target.alive = false;
+    if (target.side === 'tribunal' && target.type === 'queen') {
+      // 艾麗妮被擊敗：不立即敗北，但失去其技能並損失燈火。
+      next.ireneDefeated = true;
+      next.resources.tribunal = Math.max(0, next.resources.tribunal - BALANCE.ireneDefeatResourceLoss);
+    }
     next.stats.captures += 1;
     gainResource(next, piece.side, 1);
     if (target.marked) gainResource(next, piece.side, 1);
@@ -441,6 +544,10 @@ function executeMove(state           , move      , event                        
   if (move.extraToX !== null && move.extraToY !== null) {
     piece.x = move.extraToX;
     piece.y = move.extraToY;
+  }
+  // Invading hostile terrain pays 1 resource: risk/reward so traps happen naturally.
+  if (next.terrain[piece.y][piece.x] === hostileTerrain(piece.side)) {
+    gainResource(next, piece.side, BALANCE.hostileEntryResource);
   }
   maybeTrap(next, piece, false);
 
@@ -562,7 +669,9 @@ function legalSkills(state           )                {
       for (const [dx, dy] of KING_DELTAS) {
         const x = piece.x + dx; const y = piece.y + dy;
         if (!inBoard(x, y)) continue;
-        if (!pieceAt(state, x, y) && state.terrain[y][x] === 'sea') add(null, x, y, '潮母漲潮產卵於 ' + x + ',' + y);
+        if (!pieceAt(state, x, y) && state.terrain[y][x] === 'sea' &&
+          state.pieces.filter((p) => p.alive && p.side === 'seaborn' && p.type === 'pawn').length < SUMMON_PAWN_CAP)
+          add(null, x, y, '潮母漲潮產卵於 ' + x + ',' + y);
         else if (state.terrain[y][x] !== 'sea') add(null, x, y, '潮母漲潮擴張 ' + x + ',' + y);
       }
     } else if (side === 'seaborn' && piece.type === 'king') {
@@ -629,13 +738,16 @@ function executeSkill(state           , action             , event              
     piece.x = action.targetX;
     piece.y = action.targetY          ;
     piece.hasMoved = true;
+    shiftTerrain(next, piece.x, piece.y, 'seaborn');
     maybeTrap(next, piece, false);
   } else if (piece.side === 'seaborn' && piece.type === 'bishop' && target) {
     target.y -= 1;
     target.hasMoved = true;
+    shiftTerrain(next, target.x, target.y, 'seaborn');
     maybeTrap(next, target, false);
   } else if (piece.side === 'seaborn' && piece.type === 'rook' && target) {
     pushPiece(next, target, Math.sign(target.x - piece.x), Math.sign(target.y - piece.y));
+    shiftTerrain(next, target.x, target.y, 'seaborn');
   } else if (piece.side === 'seaborn' && piece.type === 'queen' && action.targetX !== null) {
     const x = action.targetX; const y = action.targetY          ;
     if (!pieceAt(next, x, y) && next.terrain[y][x] === 'sea') {
@@ -643,6 +755,7 @@ function executeSkill(state           , action             , event              
       const spawn = makePiece('seaborn', 'pawn', x, y, 100 + count);
       spawn.hasMoved = true;
       next.pieces.push(spawn);
+      next.summons += 1;
     } else {
       shiftTerrain(next, x, y, 'seaborn');
     }
@@ -653,8 +766,143 @@ function executeSkill(state           , action             , event              
   return endTurnInternal(next);
 }
 
+
+// ---- Judgment cards (判令卡模式, opt-in; standard mode unaffected) ----
+const CARD_COST = 2;
+function legalCards(state           )               {
+  if (!state.cardsEnabled || state.phase !== 'skill' || state.winner) return [];
+  const side = state.turn;
+  if (state.resources[side] < CARD_COST) return [];
+  const own = ownTerrain(side);
+  const actions               = [];
+  for (const cardId of state.hand) {
+    const def = CARD_DEFS.find((c) => c.id === cardId);
+    if (!def) continue;
+    const add = (targetPieceId               , targetX               , targetY               , label        )       => {
+      actions.push({ cardId, cardName: def.name, targetPieceId, targetX, targetY, label: def.name + '：' + label });
+    };
+    if (cardId === 'lantern-oil') add(null, null, null, '獲得 2 資源');
+    else if (cardId === 'cooldown-reset') add(null, null, null, '全體冷卻歸零');
+    else if (cardId === 'steal-resource') { if (state.resources[otherSide(side)] > 0) add(null, null, null, '奪取 1 資源'); }
+    else if (cardId === 'holy-shield') {
+      const king = state.pieces.find((q) => q.alive && q.side === side && q.type === 'king');
+      if (king && !king.shield) add(null, null, null, '恢復核心護盾');
+    } else if (cardId === 'bright-verdict' || cardId === 'tide-reroute') {
+      for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
+        if (state.terrain[y][x] === own) continue;
+        const frontier = KING_DELTAS.some(([dx, dy]) => inBoard(x + dx, y + dy) && state.terrain[y + dy][x + dx] === own);
+        if (frontier) add(null, x, y, '推向領地 ' + x + ',' + y);
+      }
+    } else if (cardId === 'reinforcement') {
+      const pawns = state.pieces.filter((q) => q.alive && q.side === side && q.type === 'pawn').length;
+      if (pawns < SUMMON_PAWN_CAP) {
+        for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
+          const nearAlly = state.pieces.some((q) => q.alive && q.side === side && Math.abs(q.x - x) <= 1 && Math.abs(q.y - y) <= 1);
+          if (state.terrain[y][x] === own && !pieceAt(state, x, y) && nearAlly) add(null, x, y, '召喚於 ' + x + ',' + y);
+        }
+      }
+    } else if (cardId === 'rescue-order') {
+      for (const ally of state.pieces) {
+        if (ally.alive && ally.side === side && willBeTrapped(state, ally)) add(ally.id, null, null, '救援 ' + PIECE_NAMES[side][ally.type]);
+      }
+    } else if (cardId === 'swap-order') {
+      const king = state.pieces.find((q) => q.alive && q.side === side && q.type === 'king');
+      if (king) for (const ally of state.pieces) {
+        if (ally.alive && ally.side === side && ally.id !== king.id) add(ally.id, null, null, PIECE_NAMES[side][ally.type] + ' 與核心交換');
+      }
+    } else if (cardId === 'mark-order' || cardId === 'bind-verdict' || cardId === 'ebb-order') {
+      for (const enemy of state.pieces) {
+        if (!enemy.alive || enemy.side === side) continue;
+        if (cardId === 'mark-order' && enemy.marked) continue;
+        if (cardId === 'bind-verdict' && (enemy.type === 'king' || willBeTrapped(state, enemy) ||
+          state.terrain[enemy.y][enemy.x] !== hostileTerrain(enemy.side))) continue;
+        if (cardId === 'ebb-order') {
+          const dy = side === 'tribunal' ? -1 : 1;
+          if (!inBoard(enemy.x, enemy.y + dy) || pieceAt(state, enemy.x, enemy.y + dy)) continue;
+        }
+        add(enemy.id, null, null, PIECE_NAMES[otherSide(side)][enemy.type]);
+      }
+    }
+  }
+  return actions;
+}
+
+function applyCard(state           , event                                      )            {
+  if (state.phase !== 'skill') throw new IllegalActionError('現在不是技能階段');
+  const action = legalCards(state).find((a) => a.cardId === event.cardId &&
+    (a.targetPieceId || null) === (event.targetPieceId ?? null) &&
+    (a.targetX ?? null) === (event.targetX ?? null) &&
+    (a.targetY ?? null) === (event.targetY ?? null));
+  if (!action) throw new IllegalActionError('非法判令卡：' + event.cardId);
+  return executeCard(state, action, event);
+}
+
+function applyLegalCard(state           , action            )            {
+  return executeCard(state, action, {
+    kind: 'card', cardId: action.cardId,
+    targetPieceId: action.targetPieceId || undefined,
+    targetX: action.targetX ?? undefined, targetY: action.targetY ?? undefined,
+  });
+}
+
+function executeCard(state           , action            , event                                      )            {
+  const next = cloneState(state);
+  const side = next.turn;
+  const target = action.targetPieceId ? getPiece(next, action.targetPieceId) : null;
+  next.stats.cards += 1;
+  next.resources[side] -= CARD_COST;
+  next.hand = [];
+  if (action.cardId === 'lantern-oil') gainResource(next, side, 2);
+  else if (action.cardId === 'cooldown-reset') {
+    for (const q of next.pieces) if (q.side === side) q.cooldown = 0;
+  } else if (action.cardId === 'steal-resource') {
+    next.resources[otherSide(side)] = Math.max(0, next.resources[otherSide(side)] - 1);
+    gainResource(next, side, 1);
+  } else if (action.cardId === 'holy-shield') {
+    const king = next.pieces.find((q) => q.alive && q.side === side && q.type === 'king');
+    if (king) king.shield = true;
+  } else if (action.cardId === 'bright-verdict' && action.targetX !== null) {
+    shiftTerrain(next, action.targetX, action.targetY          , side);
+  } else if (action.cardId === 'tide-reroute' && action.targetX !== null) {
+    for (const dx of [-1, 0, 1]) shiftTerrain(next, action.targetX + dx, action.targetY          , side);
+  } else if (action.cardId === 'reinforcement' && action.targetX !== null) {
+    const count = next.pieces.filter((q) => q.id.startsWith(side + '-pawn-')).length + 1;
+    const spawn = makePiece(side, 'pawn', action.targetX, action.targetY          , 200 + count);
+    spawn.hasMoved = true;
+    next.pieces.push(spawn);
+    next.summons += 1;
+  } else if (action.cardId === 'rescue-order' && target) target.trappedUntil = -1;
+  else if (action.cardId === 'mark-order' && target) target.marked = true;
+  else if (action.cardId === 'bind-verdict' && target) {
+    target.trappedUntil = side === target.side ? next.turnIndex : next.turnIndex + 1;
+    next.stats.trapped += 1;
+  } else if (action.cardId === 'ebb-order' && target) {
+    pushPiece(next, target, 0, side === 'tribunal' ? -1 : 1);
+  } else if (action.cardId === 'swap-order' && target) {
+    const king = next.pieces.find((q) => q.alive && q.side === side && q.type === 'king')         ;
+    const tx = target.x; const ty = target.y;
+    target.x = king.x; target.y = king.y;
+    king.x = tx; king.y = ty;
+    king.hasMoved = true; target.hasMoved = true;
+    maybeTrap(next, king, false);
+    maybeTrap(next, target, false);
+  }
+  next.log.push(event);
+  return endTurnInternal(next);
+}
+
+/** Drag-game adjudication score for a side (material + territory + resources). */
+function adjudicationScore(state           , side      )         {
+  const values                            = { pawn: 1, knight: 3, bishop: 3, rook: 5, queen: 9, king: 0 };
+  let material = 0;
+  for (const q of state.pieces) if (q.alive) material += (q.side === side ? 1 : -1) * values[q.type];
+  const counts = terrainCounts(state);
+  const territory = side === 'tribunal' ? counts.light - counts.sea : counts.sea - counts.light;
+  return material + territory * 0.5 + (state.resources[side] - state.resources[otherSide(side)]) * 0.25;
+}
+
 function tideInterval(state           )         {
-  return state.difficulty === 'beginner' ? 6 : 4;
+  return state.difficulty === 'beginner' ? BALANCE.beginnerTideInterval : BALANCE.tideInterval;
 }
 
 function chooseTideCell(state           , side      )                                              {
@@ -686,6 +934,14 @@ function endTurnInternal(state           )            {
       next.pendingTide = null;
     }
     next.round += 1;
+    if (next.round > MAX_ROUNDS && !next.winner) {
+      const score = adjudicationScore(next, 'tribunal');
+      next.winner = score > 0 ? 'tribunal' : score < 0 ? 'seaborn' : null;
+      next.endReason = '拖局裁定（領地＋子力）';
+      next.phase = 'over';
+      next.hand = [];
+      return next;
+    }
     if (next.round % tideInterval(next) === 0) {
       // Tide and lantern-light advance alternately so both territories press.
       const side       = (next.round / tideInterval(next)) % 2 === 0 ? 'tribunal' : 'seaborn';
@@ -705,6 +961,7 @@ function endTurnInternal(state           )            {
       }
     }
   }
+  if (next.cardsEnabled) next.hand = drawHand(next.seed, next.turnIndex);
   // If the whole side is trapped, free one piece so the game cannot stall.
   const alive = next.pieces.filter((p) => p.alive && p.side === next.turn);
   if (alive.length > 0 && alive.every((p) => isTrapped(next, p))) {
@@ -727,12 +984,13 @@ function applyEndTurn(state           )            {
 function applyEvent(state           , event           )            {
   if (event.kind === 'move') return applyMove(state, event);
   if (event.kind === 'skill') return applySkill(state, event);
+  if (event.kind === 'card') return applyCard(state, event);
   return applyEndTurn(state);
 }
 
 /** Event sourcing: rebuild a game from its initial options + event list. */
-function replay(difficulty            , events             )            {
-  let state = createGame(difficulty);
+function replay(difficulty            , events             , options              = {})            {
+  let state = createGame(difficulty, options);
   for (const event of events) state = applyEvent(state, event);
   return state;
 }
@@ -755,9 +1013,175 @@ function terrainCounts(state           )                          {
   return counts;
 }
 
-// Scoring AI shared by the web frontend and the balance simulator.
+// Single-player content, achievements and lines. Data-driven; all text original.
+                                                                                        
+
+
+const P = (side      , type                    , x        , y        , extra                      = {})             =>
+  ({ side, type, x, y, ...extra });
+const TK = P('tribunal', 'king', 4, 7);
+const SK = (shield = true) => P('seaborn', 'king', 4, 0, { shield });
+
+                                                                                                     
+                         
+                                                                                
+                                                                  
+ 
+
+const PUZZLES           = [
+  { id: 'p01', title: '細劍破心', brief: '艾麗妮斜線直取無盾核心。', goal: 'win', goalLabel: '1 回合內擊破核心', maxRounds: 1, difficulty: 'beginner',
+    options: { setup: { pieces: [TK, P('tribunal', 'queen', 3, 1), SK(false), P('seaborn', 'pawn', 0, 1)] } } },
+  { id: 'p02', title: '騎士躍海', brief: '巡海騎士跳過海水，一擊破心。', goal: 'win', goalLabel: '1 回合內擊破核心', maxRounds: 1, difficulty: 'beginner',
+    options: { setup: { pieces: [TK, P('tribunal', 'knight', 2, 2), P('seaborn', 'king', 4, 1, { shield: false })] } } },
+  { id: 'p03', title: '守夜人升變', brief: '守夜人斜吃核心並升變。', goal: 'win', goalLabel: '1 回合內擊破核心', maxRounds: 1, difficulty: 'beginner',
+    options: { setup: { pieces: [TK, P('tribunal', 'pawn', 3, 1), SK(false)] } } },
+  { id: 'p04', title: '燈塔破盾', brief: '燈塔守衛直線轟擊，先碎潮汐護盾。', goal: 'breakShield', goalLabel: '1 回合內擊碎核心護盾', maxRounds: 1, difficulty: 'beginner',
+    options: { setup: { pieces: [P('tribunal', 'king', 0, 7), P('tribunal', 'rook', 4, 3), SK(true)] } } },
+  { id: 'p05', title: '標記潮母', brief: '審判官斜線獵殺潮母。', goal: 'captureQueen', goalLabel: '1 回合內擊敗潮母', maxRounds: 1, difficulty: 'normal',
+    options: { setup: { pieces: [TK, P('tribunal', 'bishop', 2, 4), SK(true), P('seaborn', 'queen', 5, 1)] } } },
+  { id: 'p06', title: '手炮退潮', brief: '先移動，再用艾麗妮手炮把獵手推入燈光使其受困，接著破心。', goal: 'win', goalLabel: '3 回合內擊破核心', maxRounds: 3, difficulty: 'normal',
+    options: { setup: { pieces: [TK, P('tribunal', 'queen', 3, 2), P('tribunal', 'pawn', 4, 6), SK(false), P('seaborn', 'knight', 3, 1)],
+      terrainCells: [{ x: 3, y: 0, terrain: 'light' }] } } },
+  { id: 'p07', title: '結陣救援', brief: '艾麗妮困在海水裡。移動守夜人後以結陣救援她。', goal: 'rescue', goalLabel: '1 回合內解除艾麗妮受困', maxRounds: 1, difficulty: 'normal',
+    options: { setup: { pieces: [TK, P('tribunal', 'queen', 4, 3, { trapped: true }), P('tribunal', 'pawn', 3, 4), SK(true)],
+      terrainCells: [{ x: 4, y: 3, terrain: 'sea' }], resources: { tribunal: 3 } } } },
+  { id: 'p08', title: '航道點燈', brief: '用照亮航道與提燈躍擊把燈光推過中線。', goal: 'territory', goalLabel: '2 回合內燈光達 18 格', maxRounds: 2, difficulty: 'normal',
+    options: { setup: { pieces: [TK, P('tribunal', 'rook', 3, 4), P('tribunal', 'knight', 5, 4), SK(true)],
+      resources: { tribunal: 5 } } } },
+  { id: 'p09', title: '升變抉擇', brief: '守夜人抵達底線，選擇升變形態。', goal: 'promote', goalLabel: '1 回合內完成升變', maxRounds: 1, difficulty: 'beginner',
+    options: { setup: { pieces: [TK, P('tribunal', 'pawn', 2, 1), P('seaborn', 'king', 6, 0, { shield: true })] } } },
+  { id: 'p10', title: '滿潮前夜', brief: '殘局決戰：破盾、避開獵手、擊破深海之心。', goal: 'win', goalLabel: '4 回合內擊破核心', maxRounds: 4, difficulty: 'hard',
+    options: { setup: { pieces: [P('tribunal', 'king', 4, 7), P('tribunal', 'queen', 2, 3), P('tribunal', 'rook', 4, 4), P('tribunal', 'pawn', 3, 5),
+      SK(true), P('seaborn', 'queen', 6, 1), P('seaborn', 'knight', 5, 3), P('seaborn', 'pawn', 4, 2)],
+      resources: { tribunal: 4, seaborn: 2 } } } },
+];
+
+function puzzleComplete(puzzle        , state           )          {
+  const seaKing = state.pieces.find((p) => p.side === 'seaborn' && p.type === 'king');
+  switch (puzzle.goal) {
+    case 'win': return state.winner === 'tribunal';
+    case 'breakShield': return !!seaKing && seaKing.alive && !seaKing.shield;
+    case 'captureQueen': return !state.pieces.some((p) => p.alive && p.side === 'seaborn' && p.type === 'queen');
+    case 'promote': return state.pieces.some((p) => p.alive && p.side === 'tribunal' && p.y === 0 && p.type !== 'pawn' && p.type !== 'king');
+    case 'rescue': {
+      const queen = state.pieces.find((p) => p.side === 'tribunal' && p.type === 'queen');
+      return !!queen && queen.alive && !willBeTrapped(state, queen) && state.stats.skills > 0;
+    }
+    case 'territory': return terrainCounts(state).light >= 18;
+  }
+}
+
+                                
+                                                                                         
+ 
+const CAMPAIGN                  = [
+  { id: 'c1', title: '鹽風海岸', brief: '海嗣初現，守住燈光。', difficulty: 'beginner', options: {} },
+  { id: 'c2', title: '退潮礁岩', brief: '礁岩逼近航道。', difficulty: 'beginner', options: { setup: { resources: { seaborn: 2 } } } },
+  { id: 'c3', title: '溺亡祭壇', brief: '祭司牽引著海水。', difficulty: 'normal', options: {} },
+  { id: 'c4', title: '獵手之夜', brief: '獵手成群，提燈而行。', difficulty: 'normal', options: { setup: { resources: { seaborn: 3 } } } },
+  { id: 'c5', title: '漲潮判令', brief: '判令卡模式開啟。', difficulty: 'normal', options: { cards: true, seed: 501 } },
+  { id: 'c6', title: '深海迴廊', brief: '海水已漫過中線。', difficulty: 'hard',
+    options: { setup: { terrainCells: [{ x: 3, y: 3, terrain: 'sea' }, { x: 4, y: 3, terrain: 'sea' }, { x: 3, y: 4, terrain: 'sea' }, { x: 4, y: 4, terrain: 'sea' }] } } },
+  { id: 'c7', title: '潮母產卵場', brief: '阻止幼體淹沒海岸。', difficulty: 'hard', options: { cards: true, seed: 701 } },
+  { id: 'c8', title: '滿潮決戰', brief: '擊破深海之心，退回深海。', difficulty: 'challenge', options: { cards: true, seed: 801 } },
+];
+
+const TUTORIAL = {
+  id: 'tutorial',
+  title: '審判庭入門',
+  options: {
+    setup: {
+      pieces: [TK, P('tribunal', 'queen', 3, 5), P('tribunal', 'pawn', 4, 5), P('tribunal', 'knight', 2, 5),
+        SK(true), P('seaborn', 'pawn', 4, 2), P('seaborn', 'knight', 5, 2)],
+      terrainCells: [{ x: 4, y: 3, terrain: 'sea' }, { x: 3, y: 3, terrain: 'sea' }],
+      resources: { tribunal: 4, seaborn: 1 },
+    },
+  }               ,
+  difficulty: 'beginner'              ,
+  steps: [
+    { title: '移動', text: '點選一顆審判庭棋子，再點亮起的格子移動。海水是敵對地板，踏入會受困一回合，但能獲得 1 燈火。', check: 'move' },
+    { title: '技能', text: '移動後，任一友軍可以放一次技能（消耗燈火＋冷卻），或結束回合。試著放一次技能。', check: 'skill' },
+    { title: '領地與潮汐', text: '吃子、技能與潮汐會一格一格推進領地，推進前會預告。結束回合，觀察海嗣行動。', check: 'endTurn' },
+    { title: '擊破核心', text: '核心有護盾擋第一次攻擊。自由對弈，擊破深海之心獲勝。', check: 'win' },
+  ],
+};
+
+/** Deterministic daily challenge from a YYYY-MM-DD date string. */
+function dailyChallenge(date        )                                                             {
+  let h = 0;
+  for (const ch of date) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  const puzzle = PUZZLES[h % PUZZLES.length];
+  const difficulties               = ['beginner', 'normal', 'normal', 'hard'];
+  return { date, puzzleId: puzzle.id, difficulty: difficulties[h % difficulties.length] };
+}
+
+                                                                           
+const ACHIEVEMENTS                   = [
+  { id: 'first-win', name: '初次判決', desc: '贏得第一場對局' },
+  { id: 'ten-wins', name: '海岸守望', desc: '累計贏得 10 場' },
+  { id: 'online-win', name: '決鬥判令', desc: '贏得一場連線對局' },
+  { id: 'puzzle-1', name: '殘局入門', desc: '完成一個殘局挑戰' },
+  { id: 'puzzle-all', name: '殘局大師', desc: '完成全部 10 個殘局' },
+  { id: 'campaign-1', name: '遠征啟程', desc: '通過潮汐遠征第 1 關' },
+  { id: 'campaign-clear', name: '滿潮退散', desc: '通過潮汐遠征全部 8 關' },
+  { id: 'daily-1', name: '每日守夜', desc: '完成一次每日挑戰' },
+  { id: 'cards-win', name: '判令執行', desc: '在判令卡模式獲勝' },
+  { id: 'trap-master', name: '燈光陷阱', desc: '單場使敵人受困 3 次以上並獲勝' },
+  { id: 'skill-master', name: '提燈連招', desc: '單場使用技能 8 次以上並獲勝' },
+  { id: 'irene-survives', name: '提燈不熄', desc: '艾麗妮存活並獲勝' },
+  { id: 'comeback', name: '絕境判決', desc: '艾麗妮被擊敗後仍獲勝' },
+  { id: 'speed-win', name: '迅捷審判', desc: '15 回合內獲勝' },
+  { id: 'rating-1400', name: '審判庭菁英', desc: '連線排名分達 1400' },
+];
+
+                                   
+                                                                              
+                                                                                  
+                                                                                  
+ 
+function evaluateAchievements(s                  )           {
+  const out           = [];
+  if (s.wins >= 1) out.push('first-win');
+  if (s.wins >= 10) out.push('ten-wins');
+  if (s.onlineWins >= 1) out.push('online-win');
+  if (s.puzzlesDone >= 1) out.push('puzzle-1');
+  if (s.puzzlesDone >= PUZZLES.length) out.push('puzzle-all');
+  if (s.campaignDone >= 1) out.push('campaign-1');
+  if (s.campaignDone >= CAMPAIGN.length) out.push('campaign-clear');
+  if (s.dailyDone >= 1) out.push('daily-1');
+  if (s.cardsWin) out.push('cards-win');
+  if (s.trappedInWin >= 3) out.push('trap-master');
+  if (s.skillsInWin >= 8) out.push('skill-master');
+  if (s.ireneAliveWin) out.push('irene-survives');
+  if (s.comebackWin) out.push('comeback');
+  if (s.speedWin) out.push('speed-win');
+  if (s.rating >= 1400) out.push('rating-1400');
+  return out;
+}
+
+/** Original restrained lines for key moments (not official quotes). */
+const LINES                           = {
+  start: ['提燈已點上，Doctor。守住海岸線。', '海潮在漲。判決，從第一步開始。'],
+  capture: ['判決執行。', '又退回去一格。'],
+  trapped: ['海水纏住了腳步……下一回合再戰。', '受困不是退縮的理由。'],
+  skill: ['燈火所至，皆為審判庭的領地。'],
+  ireneDown: ['我還站得起來……提燈交給你們了，繼續前進。'],
+  threat: ['警告，Doctor。核心正在被盯上。'],
+  win: ['滿潮已退。海岸線，守住了。'],
+  lose: ['這次是海潮贏了。下一次，我們會更堅定。'],
+  card: ['判令已下。'],
+};
+function pickLine(trigger        , seed        )         {
+  const lines = LINES[trigger] || LINES.start;
+  return lines[Math.abs(seed) % lines.length];
+}
+
+// Scoring AI shared by the web frontend, backend and balance simulator.
 // Deterministic for a given (state, seed): no Math.random.
-                                                                                 
+// Depth-2 search (own turn incl. skill/card, then opponent best reply)
+// with candidate pruning and a hard time cap; difficulty profiles vary
+// search depth, blunder rate and aggression for the seaborn side.
+                                                                                                         
 
 
 const VALUES                            = {
@@ -765,23 +1189,44 @@ const VALUES                            = {
 };
 
 function evaluate(state           , side      )         {
-  if (state.winner) return state.winner === side ? 1000000 : -1000000;
+  if (state.phase === 'over') {
+    if (!state.winner) return 0;
+    return state.winner === side ? 1000000 : -1000000;
+  }
   let score = 0;
   for (const piece of state.pieces) {
     if (!piece.alive) continue;
     let value = VALUES[piece.type];
-    if (piece.type === 'king' && piece.shield) value += 250;
-    if (willBeTrapped(state, piece)) value -= VALUES[piece.type] * 0.45;
+    if (piece.type === 'king' && piece.shield) value += 180;
+    if (willBeTrapped(state, piece)) value -= VALUES[piece.type] * 0.35;
     if (piece.marked) value -= 40;
-    // Advancement toward the enemy home rows.
+    if (piece.cooldown === 0 && piece.type !== 'pawn') value += 8;
     const advance = piece.side === 'tribunal' ? 7 - piece.y : piece.y;
-    value += advance * (piece.type === 'pawn' ? 6 : 2);
+    value += advance * (piece.type === 'pawn' ? 7 : 2);
+    // Central control helps reach the enemy core.
+    value += (3.5 - Math.abs(piece.x - 3.5)) * 3;
     score += piece.side === side ? value : -value;
   }
   const counts = terrainCounts(state);
   const territory = side === 'tribunal' ? counts.light - counts.sea : counts.sea - counts.light;
-  score += territory * 12;
-  score += (state.resources[side] - state.resources[otherSide(side)]) * 18;
+  score += territory * 9;
+  score += (state.resources[side] - state.resources[otherSide(side)]) * 26;
+  if (state.ireneDefeated) score += side === 'seaborn' ? 60 : -60;
+  // Core pressure: heavy pieces near the enemy core threaten shield/core.
+  const enemyKing = state.pieces.find((q) => q.alive && q.side !== side && q.type === 'king');
+  const ownKing = state.pieces.find((q) => q.alive && q.side === side && q.type === 'king');
+  for (const piece of state.pieces) {
+    if (!piece.alive || piece.type === 'king' || piece.type === 'pawn') continue;
+    const weight = piece.type === 'queen' ? 26 : piece.type === 'rook' ? 16 : 12;
+    if (piece.side === side && enemyKing) {
+      const d = Math.max(Math.abs(piece.x - enemyKing.x), Math.abs(piece.y - enemyKing.y));
+      score += Math.max(0, 5 - d) * weight * (enemyKing.shield ? 0.7 : 1.3);
+    }
+    if (piece.side !== side && ownKing) {
+      const d = Math.max(Math.abs(piece.x - ownKing.x), Math.abs(piece.y - ownKing.y));
+      score -= Math.max(0, 5 - d) * weight * (ownKing.shield ? 0.7 : 1.3);
+    }
+  }
   return score;
 }
 
@@ -791,46 +1236,111 @@ function jitter(seed        , index        )         {
   return (h % 1000) / 1000;
 }
 
+                                                                                                                       
+function aiProfileFor(difficulty            , side      )            {
+  if (side === 'tribunal') return { depth: 2, blunder: 0, aggression: 1, timeLimitMs: 800 };
+  switch (difficulty) {
+    case 'beginner': return { depth: 2, blunder: 0.38, aggression: 0.8, timeLimitMs: 600, width: 6 };
+    case 'normal': return { depth: 2, blunder: 0.1, aggression: 1, timeLimitMs: 600 };
+    case 'hard': return { depth: 2, blunder: 0, aggression: 1.05, timeLimitMs: 900, width: 10 };
+    case 'challenge': return { depth: 2, blunder: 0, aggression: 1.25, timeLimitMs: 1200, width: 12 };
+  }
+}
+
                          
                    
                     
                             
+                          
+                    
  
 
-/** Play one full side turn: best move by 1-ply evaluation, then best skill if it helps. */
-function aiTakeTurn(state           , seed         = 1, aggression         = 1)         {
-  const side = state.turn;
-  const moves = legalMoves(state);
-  if (moves.length === 0) {
-    return { state: applyEndTurn(state), move: null, skill: null };
-  }
-  let bestMove       = moves[0];
-  let bestState                   = null;
-  let bestScore = -Infinity;
-  moves.forEach((move, i) => {
-    const after = applyLegalMove(state, move);
-    let score = evaluate(after, side) + jitter(seed + state.turnIndex, i) * 8;
-    if (move.captureId) score += 10 * aggression;
-    // Personality: seaborn hunters/pawns press forward, tribunal guards light.
-    if (side === 'seaborn' && move.toY > move.fromY) score += 4 * aggression;
-    if (score > bestScore) { bestScore = score; bestMove = move; bestState = after; }
-  });
-  let current = bestState             ;
-  if (current.phase === 'over') return { state: current, move: bestMove, skill: null };
+                                                                                                                      
 
-  const skills = legalSkills(current);
-  let chosen                     = null;
-  let chosenState                   = null;
-  let chosenScore = evaluate(current, side) + 6; // only spend if clearly useful
-  skills.forEach((skill, i) => {
-    const after = applyLegalSkill(current, skill);
-    const score = evaluate(after, side) + jitter(seed + 99, i) * 4;
-    if (score > chosenScore) { chosenScore = score; chosen = skill; chosenState = after; }
-  });
-  if (chosen && chosenState) {
-    return { state: chosenState, move: bestMove, skill: chosen };
+/** All pruned full-turn outcomes (move + optional skill/card, or end turn). */
+function turnOutcomes(state           , side      , moveLimit        , seed        , aggression        )            {
+  const moves = legalMoves(state);
+  const scored = moves.map((move, i) => {
+    const after = applyLegalMove(state, move);
+    let quick = evaluate(after, side) + jitter(seed + state.turnIndex, i) * 6;
+    if (move.captureId) quick += 12 * aggression;
+    return { move, after, quick };
+  }).sort((a, b) => b.quick - a.quick).slice(0, moveLimit);
+
+  const outcomes            = [];
+  for (const { move, after } of scored) {
+    if (after.phase === 'over') {
+      outcomes.push({ state: after, move, skill: null, card: null, quick: evaluate(after, side) });
+      continue;
+    }
+    // End-turn baseline plus the best few skill/card continuations.
+    const continuations                                                                                            = [
+      { state: applyEndTurn(after), skill: null, card: null, score: 0 },
+    ];
+    for (const skill of legalSkills(after)) {
+      const s2 = applyLegalSkill(after, skill);
+      continuations.push({ state: s2, skill, card: null, score: evaluate(s2, side) });
+    }
+    for (const card of legalCards(after)) {
+      const s2 = applyLegalCard(after, card);
+      continuations.push({ state: s2, skill: null, card, score: evaluate(s2, side) });
+    }
+    continuations.sort((a, b) => b.score - a.score);
+    for (const c of continuations.slice(0, 3)) {
+      outcomes.push({ state: c.state, move, skill: c.skill, card: c.card, quick: evaluate(c.state, side) });
+    }
   }
-  return { state: applyEndTurn(current), move: bestMove, skill: null };
+  return outcomes.sort((a, b) => b.quick - a.quick);
+}
+
+/** Opponent's best reply value (from the opponent's perspective). */
+function opponentBest(state           , seed        )         {
+  if (state.phase === 'over') return evaluate(state, state.turn);
+  const opp = state.turn;
+  const outcomes = turnOutcomes(state, opp, 6, seed + 17, 1);
+  if (outcomes.length === 0) return evaluate(state, opp);
+  return Math.max(...outcomes.slice(0, 10).map((o) => evaluate(o.state, opp)));
+}
+
+/**
+ * Play one full side turn. `aggression` kept for backward compatibility;
+ * pass a profile for difficulty-aware play.
+ */
+function aiTakeTurn(
+  state           , seed         = 1, aggression         = 1, profile            ,
+)         {
+  const started = Date.now();
+  const side = state.turn;
+  const prof            = profile ?? { depth: 2, blunder: 0, aggression, timeLimitMs: 800 };
+  // Search on a log-stripped copy; chosen events are re-applied to the real state.
+  const searchRoot            = { ...state, log: [] };
+  const outcomes = turnOutcomes(searchRoot, side, prof.width ?? (prof.depth >= 2 ? 10 : 14), seed, prof.aggression);
+  if (outcomes.length === 0) {
+    return { state: applyEndTurn(state), move: null, skill: null, card: null, elapsedMs: Date.now() - started };
+  }
+  const ranked = outcomes.map((o) => {
+    let score = o.quick;
+    if (prof.depth >= 2 && o.state.phase !== 'over' && Date.now() - started < prof.timeLimitMs) {
+      score = -opponentBest(o.state, seed) + o.quick * 0.15;
+    }
+    return { outcome: o, score };
+  }).sort((a, b) => b.score - a.score);
+
+  let pick = ranked[0];
+  // Deterministic blunders for lower difficulties: sometimes take a worse line.
+  if (prof.blunder > 0 && ranked.length > 3 && jitter(seed * 31 + state.turnIndex, 7) < prof.blunder) {
+    const idx = 2 + Math.floor(jitter(seed * 57 + state.turnIndex, 11) * Math.min(4, ranked.length - 2));
+    pick = ranked[idx];
+  }
+  const { move, skill, card } = pick.outcome;
+  // Re-apply the chosen line to the real state so the event log is intact.
+  let real = applyLegalMove(state, move);
+  if (real.phase !== 'over') {
+    if (skill) real = applyLegalSkill(real, skill);
+    else if (card) real = applyLegalCard(real, card);
+    else real = applyEndTurn(real);
+  }
+  return { state: real, move, skill, card, elapsedMs: Date.now() - started };
 }
 
 // Minimal text/symbol frontend. No images, no framework.
@@ -838,6 +1348,7 @@ function aiTakeTurn(state           , seed         = 1, aggression         = 1) 
 // Modes: offline solo (file:// works), cloud solo (server save + server AI),
 // online room (WebSocket, server validates every step).
                                                                                                   
+
 
 
 
@@ -861,6 +1372,22 @@ let roomCode                = null;
 let drawOfferBy                = null;
 let myUserId                = null;
 let socket                   = null;
+let flipped = false;
+let spectating = false;
+let history              = [];
+let lineText = '';
+let settings = { hints: true, lines: true, anim: true };
+let replayData                                                                                          = null;
+let tutorialStep = -1;
+const TUTORIAL_TEXT = [
+  '教學 1/4 移動：點選棋子再點亮起格。海水是敵對地板，踏入受困一回合但得 1 燈火。',
+  '教學 2/4 技能：移動後任一友軍可放一次技能（燈火＋冷卻）。試著放一次。',
+  '教學 3/4 領地：吃子、技能、潮汐一格一格推進領地。結束回合看海嗣行動。',
+  '教學 4/4 擊破核心：護盾擋第一次攻擊。自由對弈，擊破深海之心。',
+];
+function say(trigger        )       {
+  if (settings.lines) lineText = '艾麗妮：「' + pickLine(trigger, state.turnIndex + state.round) + '」';
+}
 
 const boardEl = document.getElementById('board')               ;
 const statusEl = document.getElementById('status')               ;
@@ -877,7 +1404,7 @@ function describeMove(m      )         {
 }
 
 function myTurn()          {
-  return !state.winner && state.turn === mySide;
+  return !spectating && state.phase !== 'over' && state.turn === mySide;
 }
 
 function render()       {
@@ -886,27 +1413,32 @@ function render()       {
   const modeLabel = mode === 'offline' ? '離線單人' : mode === 'cloud' ? '雲端存檔' : '連線房間 ' + roomCode;
   statusEl.textContent =
     modeLabel + '｜第 ' + state.round + ' 回合｜' +
-    (state.winner ? (state.winner === mySide ? '勝利：擊破對方核心' : '敗北：核心被擊破')
+    (state.phase === 'over' ? (state.winner ? (state.winner === mySide ? '勝利' : '敗北') + '（' + (state.endReason || '') + '）' : '和局（' + (state.endReason || '') + '）')
       : myTurn() ? (state.phase === 'move' ? '你的回合：移動' : '你的回合：可放一次技能或結束回合')
       : mode === 'online' ? '等待對手' : '海嗣行動中') +
     '｜燈火 ' + state.resources.tribunal + '／潮力 ' + state.resources.seaborn +
     '｜燈光 ' + counts.light + ' 海水 ' + counts.sea +
     (state.pendingTide ? '｜領地預告 ' + 'abcdefgh'[state.pendingTide.x] + (8 - state.pendingTide.y) : '') +
     (threat && state.turn !== mySide ? '｜警告：' + describeMove(threat) : '');
-  const moves = myTurn() && state.phase === 'move' ? legalMoves(state) : [];
+  const moves = myTurn() && state.phase === 'move' && !spectating ? legalMoves(state) : [];
   const targets = selected ? moves.filter((m) => m.pieceId === selected) : [];
+  boardEl.className = settings.anim ? 'anim' : '';
   boardEl.innerHTML = '';
-  for (let y = 0; y < 8; y++) {
-    for (let x = 0; x < 8; x++) {
+  const ys = flipped ? [7,6,5,4,3,2,1,0] : [0,1,2,3,4,5,6,7];
+  const xs = flipped ? [7,6,5,4,3,2,1,0] : [0,1,2,3,4,5,6,7];
+  for (const y of ys) {
+    for (const x of xs) {
       const cell = document.createElement('button');
       cell.className = 'cell terrain-' + state.terrain[y][x] + ((x + y) % 2 ? ' dark' : '');
       const piece = pieceAt(state, x, y);
       const target = targets.find((m) => m.toX === x && m.toY === y);
-      if (target) cell.classList.add(target.captureId ? 'capture' : 'legal');
+      if (target && settings.hints) cell.classList.add(target.captureId ? 'capture' : 'legal');
+      if (state.pendingTide && state.pendingTide.x === x && state.pendingTide.y === y) cell.classList.add('tide-warn');
+      if (threat && threat.toX === x && threat.toY === y) cell.classList.add('threat');
       if (piece && piece.id === selected) cell.classList.add('selected');
       if (piece) {
         const span = document.createElement('span');
-        span.className = 'piece ' + piece.side;
+        span.className = 'piece ' + piece.side + (willBeTrapped(state, piece) ? ' trapped' : '');
         span.textContent = SYMBOLS[piece.side + '-' + piece.type];
         cell.appendChild(span);
         const marks           = [];
@@ -926,6 +1458,16 @@ function render()       {
     }
   }
   renderSkills();
+  renderCards();
+  const lineEl = el('line');
+  if (lineEl) lineEl.textContent = lineText;
+  const capEl = el('captured');
+  if (capEl) {
+    const dead = (side      )         => state.pieces
+      .filter((q) => !q.alive && q.side === side)
+      .map((q) => SYMBOLS[q.side + '-' + q.type]).join(' ');
+    capEl.textContent = '吃子紀錄｜審判庭損失：' + (dead('tribunal') || '無') + '｜海嗣損失：' + (dead('seaborn') || '無');
+  }
   const acceptBtn = el('draw-accept')                            ;
   if (acceptBtn) acceptBtn.hidden = !(mode === 'online' && drawOfferBy && drawOfferBy !== myUserId);
   logEl.textContent = message;
@@ -957,19 +1499,74 @@ function renderSkills()       {
   skillsEl.appendChild(end);
 }
 
+function renderCards()       {
+  const cardsEl = el('cards');
+  if (!cardsEl) return;
+  cardsEl.innerHTML = '';
+  if (!state.cardsEnabled || !myTurn() || state.phase !== 'skill' || spectating) return;
+  const label = document.createElement('span');
+  label.textContent = '判令卡（抽三選一，成本 ' + CARD_COST + '）：';
+  cardsEl.appendChild(label);
+  const seen = new Set        ();
+  for (const card of legalCards(state)) {
+    const key = card.cardId + '|' + card.label;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (seen.size > 18) break;
+    const btn = document.createElement('button');
+    btn.textContent = card.label;
+    btn.addEventListener('click', () => {
+      message = '判令卡：' + card.label;
+      say('card');
+      submit({
+        kind: 'card', cardId: card.cardId,
+        targetPieceId: card.targetPieceId || undefined,
+        targetX: card.targetX ?? undefined, targetY: card.targetY ?? undefined,
+      });
+    });
+    cardsEl.appendChild(btn);
+  }
+}
+
 function onCell(x        , y        )       {
   if (!myTurn() || state.phase !== 'move') return;
   const piece = pieceAt(state, x, y);
   if (selected) {
     const options = legalMoves(state).filter((m) => m.pieceId === selected && m.toX === x && m.toY === y);
     if (options.length) {
-      const move = options.find((m) => !m.promoteTo) || options[0];
-      message = describeMove(move) + '。可由任一友軍放一次技能。';
-      selected = null;
-      submit({
-        kind: 'move', pieceId: move.pieceId, toX: move.toX, toY: move.toY,
-        promoteTo: move.promoteTo || undefined,
-      });
+      const doMove = (move      )       => {
+        message = describeMove(move) + '。可由任一友軍放一次技能。';
+        if (move.captureId) say('capture');
+        selected = null;
+        const choicesEl = el('choices');
+        if (choicesEl) choicesEl.innerHTML = '';
+        submit({
+          kind: 'move', pieceId: move.pieceId, toX: move.toX, toY: move.toY,
+          promoteTo: move.promoteTo || undefined,
+          extraToX: move.extraToX ?? undefined, extraToY: move.extraToY ?? undefined,
+        });
+      };
+      const distinct = options.filter((m, i) => options.findIndex((o) =>
+        o.promoteTo === m.promoteTo && o.extraToX === m.extraToX && o.extraToY === m.extraToY) === i);
+      if (distinct.length === 1) { doMove(distinct[0]); return; }
+      // Promotion choice / hunter extra-step choice.
+      const choicesEl = el('choices');
+      if (choicesEl) {
+        choicesEl.innerHTML = '';
+        const label = document.createElement('span');
+        label.textContent = distinct[0].promoteTo ? '選擇升變：' : '獵手連跳落點：';
+        choicesEl.appendChild(label);
+        for (const move of distinct) {
+          const btn = document.createElement('button');
+          btn.textContent = move.promoteTo
+            ? PIECE_NAMES[mySide][move.promoteTo]
+            : move.extraToX === null ? '不連跳' : '連跳至 ' + 'abcdefgh'[move.extraToX] + (8 - (move.extraToY          ));
+          btn.addEventListener('click', () => doMove(move));
+          choicesEl.appendChild(btn);
+        }
+      }
+      message = '請選擇。';
+      render();
       return;
     }
   }
@@ -988,10 +1585,12 @@ function onCell(x        , y        )       {
 function maybeAi()       {
   if (mode !== 'offline' || state.winner || state.turn !== 'seaborn') return;
   window.setTimeout(() => {
-    const result = aiTakeTurn(state, 20261225, state.difficulty === 'challenge' ? 1.4 : 1);
+    const profile = aiProfileFor(state.difficulty, 'seaborn');
+    const result = aiTakeTurn(state, 20261225, profile.aggression, profile);
     state = result.state;
     message = result.move ? '海嗣：' + describeMove(result.move) + (result.skill ? '，技能 ' + result.skill.label : '') : '海嗣無棋可下。';
-    if (state.winner) message += state.winner === 'tribunal' ? '。審判庭勝利。' : '。海嗣勝利。';
+    if (state.phase === 'over') { message += state.winner === 'tribunal' ? '。審判庭勝利。' : state.winner ? '。海嗣勝利。' : '。和局。'; say(state.winner === 'tribunal' ? 'win' : 'lose'); }
+    if (state.ireneDefeated) say('ireneDown');
     render();
   }, 250);
 }
@@ -1000,10 +1599,20 @@ function maybeAi()       {
 function submit(event           )       {
   selected = null;
   if (mode === 'offline') {
+    if (event.kind === 'move') history.push(state);
     if (event.kind === 'move') state = applyMove(state, event);
     else if (event.kind === 'skill') state = applySkill(state, event);
+    else if (event.kind === 'card') state = applyCard(state, event);
     else state = applyEndTurn(state);
-    if (state.winner) message += state.winner === mySide ? '。對局結束，你獲勝。' : '。對局結束。';
+    if (tutorialStep >= 0) {
+      const checks = ['move', 'skill', 'endTurn', 'win'];
+      if (event.kind === checks[tutorialStep] || (checks[tutorialStep] === 'win' && state.winner === 'tribunal')) {
+        tutorialStep = Math.min(3, tutorialStep + 1);
+        message = TUTORIAL_TEXT[tutorialStep];
+      }
+    }
+    if (state.phase === 'over') { message += state.winner === mySide ? '。對局結束，你獲勝。' : '。對局結束。'; say(state.winner === mySide ? 'win' : 'lose'); }
+    if (state.ireneDefeated) say('ireneDown');
     render();
     maybeAi();
     return;
@@ -1077,11 +1686,14 @@ function connectSocket()       {
   socket.addEventListener('message', (ev) => {
     const msg = JSON.parse(String(ev.data));
     if (msg.type === 'room') {
+      if (Array.isArray(msg.chat)) for (const entry of msg.chat) appendChat(entry);
       if (msg.game) adoptGame(msg.game);
       else {
         message = '房間 ' + msg.room.code + (msg.room.hasGuest ? '：對手已加入，雙方按「準備」開局。' : '：等待對手加入，把房間碼給對方。');
         render();
       }
+    } else if (msg.type === 'chat') {
+      appendChat(msg.chat);
     } else if (msg.type === 'game') {
       adoptGame(msg.game);
     } else if (msg.type === 'error') {
@@ -1095,6 +1707,64 @@ function connectSocket()       {
       render();
     }
   });
+}
+
+function appendChat(entry                                                 )       {
+  const log = el('chat-log');
+  if (!log) return;
+  const div = document.createElement('div');
+  div.textContent = entry.name + '：' + (entry.emote ? '【' + entry.text + '】' : entry.text);
+  log.appendChild(div);
+}
+
+async function startContent(content        , label        )                {
+  try {
+    const data = await api('POST', '/api/games', { content });
+    setMode('cloud');
+    spectating = false;
+    tutorialStep = content.startsWith('tutorial') ? 0 : -1;
+    message = label + (tutorialStep === 0 ? '。' + TUTORIAL_TEXT[0] : '。進度會存雲端。');
+    say('start');
+    adoptGame(data.game);
+  } catch (err) { message = '開始失敗：' + (err         ).message; render(); }
+}
+
+async function loadContentPanels()                {
+  try {
+    const data = await api('GET', '/api/content');
+    const puzzleSel = el('puzzle-select')                            ;
+    if (puzzleSel) {
+      puzzleSel.innerHTML = '';
+      for (const q of data.puzzles) {
+        const opt = document.createElement('option');
+        opt.value = q.id;
+        opt.textContent = q.title + '（' + q.goalLabel + '）' +
+          ((data.progress.puzzles || []).includes(q.id) ? ' ✓' : '');
+        puzzleSel.appendChild(opt);
+      }
+    }
+    const campaignSel = el('campaign-select')                            ;
+    if (campaignSel) {
+      campaignSel.innerHTML = '';
+      data.campaign.forEach((q     , i        ) => {
+        const opt = document.createElement('option');
+        opt.value = q.id;
+        opt.textContent = '第' + (i + 1) + '關 ' + q.title +
+          ((data.progress.campaign || []).includes(q.id) ? ' ✓' : '');
+        campaignSel.appendChild(opt);
+      });
+    }
+    const info = el('content-info');
+    if (info) {
+      info.textContent = '每日挑戰：' + data.daily.date + ' 殘局 ' + data.daily.puzzleId +
+        '｜已完成殘局 ' + (data.progress.puzzles || []).length + '/10、遠征 ' +
+        (data.progress.campaign || []).length + '/8、每日 ' + (data.progress.daily || []).length + ' 次';
+    }
+    const panel = el('content-panel');
+    if (panel) panel.hidden = false;
+    const meta = el('meta-panel');
+    if (meta) meta.hidden = false;
+  } catch { /* offline */ }
 }
 
 async function initOnline()                {
@@ -1127,6 +1797,18 @@ async function initOnline()                {
     const bindBtn = el('bind-google')                            ;
     if (bindBtn) bindBtn.hidden = !(googleStatus.configured && !me.user.bound);
     if (window.location.search.includes('bound=1')) message = 'Google 綁定完成，存檔與戰績已保留。';
+    const saved = await api('GET', '/api/settings').catch(() => null);
+    if (saved && saved.settings) {
+      settings = { ...settings, ...saved.settings };
+      const hints = el('set-hints')                           ;
+      const lines = el('set-lines')                           ;
+      const anim = el('set-anim')                           ;
+      if (hints) hints.checked = settings.hints;
+      if (lines) lines.checked = settings.lines;
+      if (anim) anim.checked = settings.anim;
+      if (saved.settings.difficulty) difficultyEl.value = saved.settings.difficulty;
+    }
+    void loadContentPanels();
     render();
   } catch {
     // Backend unreachable: stay offline, do not pretend anything is synced.
@@ -1210,6 +1892,139 @@ function wireOnlineButtons()       {
       window.location.href = data.url;
     } catch (err) { message = '綁定失敗：' + (err         ).message; render(); }
   });
+  el('matchmake')?.addEventListener('click', async () => {
+    try {
+      const data = await api('POST', '/api/matchmaking', {});
+      if (data.matched) {
+        roomCode = data.room.code;
+        setMode('online'); spectating = false;
+        message = '配對成功，房間 ' + roomCode + '，你執海嗣。';
+        connectSocket();
+        adoptGame(data.game);
+      } else {
+        message = '配對中……有對手加入會自動開局，稍後再按一次查看。';
+        const poll = window.setInterval(async () => {
+          const st = await api('GET', '/api/matchmaking').catch(() => null);
+          if (st && st.game) {
+            window.clearInterval(poll);
+            roomCode = st.room.code;
+            setMode('online'); spectating = false;
+            message = '配對成功，你執審判庭。';
+            connectSocket();
+            adoptGame(st.game);
+          }
+        }, 3000);
+        window.setTimeout(() => window.clearInterval(poll), 120000);
+        render();
+      }
+    } catch (err) { message = '配對失敗：' + (err         ).message; render(); }
+  });
+  el('matchmake-ai')?.addEventListener('click', async () => {
+    try {
+      const data = await api('POST', '/api/matchmaking', { fillAi: true });
+      if (data.aiFill) { setMode('cloud'); spectating = false; message = 'AI 補位對局（困難）。'; adoptGame(data.game); }
+      else if (data.matched) { roomCode = data.room.code; setMode('online'); connectSocket(); adoptGame(data.game); }
+    } catch (err) { message = '配對失敗：' + (err         ).message; render(); }
+  });
+  el('room-spectate')?.addEventListener('click', async () => {
+    const input = el('room-code')                           ;
+    const code = (input?.value || '').trim().toUpperCase();
+    if (!code) { message = '請輸入房間碼。'; render(); return; }
+    try {
+      const data = await api('GET', '/api/rooms/' + code + '/spectate');
+      roomCode = code;
+      setMode('online');
+      spectating = true;
+      message = '觀戰中（唯讀）。';
+      if (socket && socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ type: 'joinSpectate', code }));
+      } else {
+        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        socket = new WebSocket(proto + '//' + window.location.host + '/ws?token=' + token);
+        socket.addEventListener('open', () => socket?.send(JSON.stringify({ type: 'joinSpectate', code })));
+        socket.addEventListener('message', (ev) => {
+          const msg = JSON.parse(String(ev.data));
+          if (msg.type === 'room' && msg.game) adoptGame(msg.game);
+          if (msg.type === 'chat') appendChat(msg.chat);
+        });
+      }
+      if (data.game) adoptGame(data.game); else render();
+    } catch (err) { message = '觀戰失敗：' + (err         ).message; render(); }
+  });
+  el('chat-send')?.addEventListener('click', () => {
+    const input = el('chat-input')                           ;
+    const text = (input?.value || '').trim();
+    if (!text || !socket || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify({ type: 'chat', text }));
+    if (input) input.value = '';
+  });
+  if (typeof document.querySelectorAll === 'function') {
+    document.querySelectorAll('.emote').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (socket && socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({ type: 'emote', text: (btn               ).dataset.emote }));
+        }
+      });
+    });
+  }
+  el('tutorial-start')?.addEventListener('click', () => void startContent('tutorial:tutorial', '教學關開始'));
+  el('puzzle-start')?.addEventListener('click', () => {
+    const sel = el('puzzle-select')                            ;
+    if (sel) void startContent('puzzle:' + sel.value, '殘局挑戰開始');
+  });
+  el('campaign-start')?.addEventListener('click', () => {
+    const sel = el('campaign-select')                            ;
+    if (sel) void startContent('campaign:' + sel.value, '潮汐遠征開始');
+  });
+  el('daily-start')?.addEventListener('click', () => void startContent('daily:today', '每日挑戰開始'));
+  el('show-achievements')?.addEventListener('click', async () => {
+    const data = await api('GET', '/api/achievements').catch(() => null);
+    const info = el('meta-info');
+    if (info && data) {
+      info.textContent = data.achievements
+        .map((a     ) => (a.unlockedAt ? '✓ ' : '○ ') + a.name + '：' + a.desc).join('｜');
+    }
+  });
+  el('show-stats')?.addEventListener('click', async () => {
+    const data = await api('GET', '/api/stats').catch(() => null);
+    const info = el('meta-info');
+    if (info && data) {
+      info.textContent = '排名分 ' + data.rating + '｜總場 ' + data.total + ' 勝 ' + data.wins +
+        ' 負 ' + data.losses + ' 和 ' + data.draws + '｜勝率 ' + Math.round(data.winRate * 100) +
+        '%｜平均回合 ' + data.avgRounds.toFixed(1) + '｜常用技能 ' + JSON.stringify(data.skillUse);
+    }
+  });
+  el('show-leaderboard')?.addEventListener('click', async () => {
+    const data = await api('GET', '/api/leaderboard').catch(() => null);
+    const info = el('meta-info');
+    if (info && data) {
+      info.textContent = data.leaderboard.length
+        ? data.leaderboard.map((r     , i        ) => (i + 1) + '. ' + r.displayName + ' ' + r.rating + '（' + r.wins + '/' + r.games + '）').join('｜')
+        : '尚無排名資料。';
+    }
+  });
+  el('replay-load')?.addEventListener('click', async () => {
+    try {
+      const list = await api('GET', '/api/games');
+      const finished = list.games.find((g     ) => g.status === 'finished') || list.games[0];
+      if (!finished) { message = '沒有可回放的棋局。'; render(); return; }
+      const data = await api('GET', '/api/games/' + finished.id + '/replay');
+      replayData = { difficulty: data.difficulty, options: data.options, events: data.events, index: data.events.length };
+      state = data.finalState;
+      spectating = true;
+      message = '回放：共 ' + data.events.length + ' 步，用上一步／下一步瀏覽。';
+      render();
+    } catch (err) { message = '回放載入失敗：' + (err         ).message; render(); }
+  });
+  const replayStep = (delta        )       => {
+    if (!replayData) return;
+    replayData.index = Math.max(0, Math.min(replayData.events.length, replayData.index + delta));
+    state = replay(replayData.difficulty, replayData.events.slice(0, replayData.index), replayData.options         );
+    message = '回放第 ' + replayData.index + '/' + replayData.events.length + ' 步。';
+    render();
+  };
+  el('replay-prev')?.addEventListener('click', () => replayStep(-1));
+  el('replay-next')?.addEventListener('click', () => replayStep(1));
   el('go-offline')?.addEventListener('click', () => {
     setMode('offline');
     mySide = 'tribunal';
@@ -1221,12 +2036,40 @@ function wireOnlineButtons()       {
   });
 }
 
+el('flip')?.addEventListener('click', () => { flipped = !flipped; render(); });
+el('undo')?.addEventListener('click', async () => {
+  if (mode === 'offline') {
+    const prev = history.pop();
+    if (prev) { state = prev; message = '已悔棋。'; render(); }
+    else { message = '沒有可悔的棋。'; render(); }
+    return;
+  }
+  if (mode === 'cloud' && gameId) {
+    try {
+      const data = await api('POST', '/api/games/' + gameId + '/undo', {});
+      message = '已悔棋。';
+      adoptGame(data.game);
+    } catch (err) { message = '悔棋失敗：' + (err         ).message; render(); }
+  }
+});
+for (const [id, key] of [['set-hints', 'hints'], ['set-lines', 'lines'], ['set-anim', 'anim']]         ) {
+  el(id)?.addEventListener('change', () => {
+    const input = el(id)                    ;
+    settings = { ...settings, [key]: input.checked };
+    if (token) void api('PUT', '/api/settings', { settings: { ...settings, difficulty: difficultyEl.value } }).catch(() => undefined);
+    render();
+  });
+}
 document.getElementById('restart')?.addEventListener('click', () => {
   if (mode === 'cloud') { el('cloud-new')?.dispatchEvent(new Event('click')); return; }
   if (mode === 'online') { message = '連線對局不能重開，請投降或開新房間。'; render(); return; }
-  state = createGame(difficultyEl.value              );
+  const cardsOn = (el('cards-toggle')                           )?.checked;
+  state = createGame(difficultyEl.value              , cardsOn ? { cards: true, seed: Date.now() % 100000 } : {});
+  history = [];
+  spectating = false;
   selected = null;
   message = '新對局。選一顆審判庭棋子移動。';
+  say('start');
   render();
 });
 difficultyEl.addEventListener('change', () => {
@@ -1238,7 +2081,11 @@ difficultyEl.addEventListener('change', () => {
 });
 
 wireOnlineButtons();
+say('start');
 render();
 void initOnline();
+if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
+  navigator.serviceWorker.register('./sw.js').catch(() => undefined);
+}
 
 })();

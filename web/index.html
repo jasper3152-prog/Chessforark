@@ -3,60 +3,157 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b1418">
+<link rel="manifest" href="./manifest.json">
 <title>審判庭棋局：滿潮判令</title>
 <style>
-  body { font-family: system-ui, sans-serif; margin: 12px; background: #10181c; color: #e8e2d4; }
-  h1 { font-size: 20px; margin: 4px 0; }
-  #status, #log { margin: 8px 0; line-height: 1.5; }
-  #board { display: grid; grid-template-columns: repeat(8, 1fr); width: min(92vw, 560px); aspect-ratio: 1; border: 3px solid #8a6d3b; }
-  .cell { position: relative; border: 1px solid rgba(0,0,0,.25); padding: 0; cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; }
-  .terrain-normal { background: #d9c9a3; } .terrain-normal.dark { background: #b7a37c; }
-  .terrain-light { background: #f2d98c; } .terrain-light.dark { background: #e3c46a; }
-  .terrain-sea { background: #2e6f73; } .terrain-sea.dark { background: #24595e; }
-  .cell.legal { box-shadow: inset 0 0 0 4px rgba(46,160,67,.85); }
-  .cell.capture { box-shadow: inset 0 0 0 4px rgba(200,40,40,.9); }
-  .cell.selected { box-shadow: inset 0 0 0 4px #fff; }
-  .piece { font-size: clamp(18px, 6vw, 34px); font-weight: 700; line-height: 1; }
-  .piece.tribunal { color: #5b3a12; text-shadow: 0 0 3px #fff8; }
-  .piece.seaborn { color: #d7f3f0; text-shadow: 0 0 3px #000a; }
-  .cell small { font-size: 11px; color: #7a1020; font-weight: 700; }
-  #skills { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; max-width: 720px; }
-  button { font: inherit; }
-  #skills button, .controls button, .controls select { padding: 6px 10px; }
+  :root{--ink:#0b1418;--panel:#122028;--panel2:#182b35;--parchment:#e8dfc8;--gold:#c9a45c;--lantern:#f2c14e}
+  *{box-sizing:border-box}
+  body{font-family:"Noto Serif TC",system-ui,serif;margin:0;background:radial-gradient(900px 500px at 15% -10%,rgba(242,193,78,.16),transparent 60%),radial-gradient(900px 600px at 110% 110%,rgba(20,80,92,.45),transparent 60%),var(--ink);color:var(--parchment);min-height:100vh}
+  header{padding:14px 18px 4px;display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
+  h1{font-size:24px;margin:0;letter-spacing:.14em;color:#f4ead2}
+  h1 .lamp{color:var(--lantern);text-shadow:0 0 14px rgba(242,193,78,.8)}
+  .subtitle{color:#b7ab8d;font-size:13px;letter-spacing:.2em}
+  main{display:flex;gap:16px;padding:12px 18px 24px;align-items:flex-start;flex-wrap:wrap}
+  #board{display:grid;grid-template-columns:repeat(8,1fr);width:min(94vw,600px);aspect-ratio:1;border:4px solid var(--gold);outline:2px solid #000;box-shadow:0 18px 50px rgba(0,0,0,.55),0 0 60px rgba(242,193,78,.08)}
+  .cell{position:relative;border:1px solid rgba(0,0,0,.35);padding:0;cursor:pointer;min-height:44px;display:flex;flex-direction:column;align-items:center;justify-content:center;transition:filter .15s}
+  .cell:hover{filter:brightness(1.12)}
+  .terrain-normal{background:linear-gradient(145deg,#a99c80,#8d8574)} .terrain-normal.dark{background:linear-gradient(145deg,#948a72,#79715f)}
+  .terrain-light{background:radial-gradient(circle at 50% 40%,#ffe9a8,#e8bd5a)} .terrain-light.dark{background:radial-gradient(circle at 50% 40%,#f7d67c,#d9a83f)}
+  .terrain-sea{background:linear-gradient(160deg,#1a6472,#0d3742)} .terrain-sea.dark{background:linear-gradient(160deg,#14505c,#092a33)}
+  .cell.legal{box-shadow:inset 0 0 0 4px rgba(80,200,120,.9)}
+  .cell.capture{box-shadow:inset 0 0 0 4px rgba(220,60,50,.95)}
+  .cell.selected{box-shadow:inset 0 0 0 4px #fff,0 0 18px rgba(242,193,78,.7)}
+  .cell.tide-warn{box-shadow:inset 0 0 0 3px rgba(120,200,255,.9)}
+  .cell.threat{box-shadow:inset 0 0 0 4px rgba(255,120,40,.95)}
+  .piece{font-size:clamp(18px,6vw,34px);font-weight:700;line-height:1.05;width:1.35em;height:1.35em;display:flex;align-items:center;justify-content:center;border-radius:50%}
+  .piece.tribunal{color:#3a2a10;background:radial-gradient(circle,#fff6dd,#e8d9ae);border:2px solid var(--gold);box-shadow:0 0 12px rgba(242,193,78,.55)}
+  .piece.seaborn{color:#cfeeea;background:radial-gradient(circle,#1d5a66,#0d3742);border:2px solid #3f8a96;box-shadow:0 0 10px rgba(40,140,160,.5)}
+  .piece.trapped{opacity:.55;filter:grayscale(.6)}
+  .cell small{font-size:11px;color:#7a1020;font-weight:700;background:rgba(255,255,255,.65);padding:0 3px;border-radius:3px}
+  .terrain-sea small{color:#ffd9d9;background:rgba(0,0,0,.45)}
+  @keyframes pulse{0%,100%{transform:scale(1)}50%{transform:scale(1.12)}}
+  .anim .piece.moved{animation:pulse .35s ease}
+  @media (prefers-reduced-motion:reduce){.anim .piece.moved{animation:none}}
+  aside{flex:1 1 320px;max-width:560px;display:flex;flex-direction:column;gap:12px}
+  .panel{background:linear-gradient(170deg,var(--panel2),var(--panel));border:1px solid #2c4552;border-top:3px solid var(--gold);padding:12px 14px;border-radius:6px}
+  .panel h2{font-size:15px;margin:0 0 8px;letter-spacing:.18em;color:var(--lantern)}
+  #status{line-height:1.6;font-size:15px}
+  #line{font-style:italic;color:#e6d5a8;min-height:1.4em}
+  #log{color:#cfc4a6;line-height:1.55;font-size:14px}
+  .controls{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+  button,select,input{font:inherit;background:#0e1c23;color:var(--parchment);border:1px solid #3a5566;border-radius:4px;padding:8px 12px;min-height:40px}
+  button{cursor:pointer} button:hover{border-color:var(--gold);color:#ffe9a8}
+  #skills,#cards,#choices{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+  #cards button{border-color:var(--gold);background:#241c0e}
+  #chat-log{max-height:160px;overflow:auto;font-size:14px;line-height:1.6;margin-top:6px}
+  .muted{color:#9db0b5;font-size:13px;line-height:1.6}
+  #captured{font-size:14px;line-height:1.6}
+  @media (max-width:760px){main{padding:8px}aside{max-width:none}h1{font-size:20px}}
 </style>
 </head>
 <body>
-<h1>審判庭棋局：滿潮判令</h1>
-<div class="controls">
-  <label>難度
-    <select id="difficulty">
-      <option value="beginner">入門（海嗣讓獵手＋幼體）</option>
-      <option value="normal" selected>普通（海嗣讓獵手）</option>
-      <option value="hard">困難（雙方完整）</option>
-      <option value="challenge">挑戰（海嗣多潮力）</option>
-    </select>
-  </label>
-  <button id="restart">重開</button>
-</div>
-<div class="controls" id="online-panel" hidden>
-  <div id="account"></div>
-  <button id="cloud-new">雲端新局</button>
-  <button id="cloud-continue">繼續雲端存檔</button>
-  <button id="room-create">開房間</button>
-  <input id="room-code" placeholder="房間碼" size="9" maxlength="8">
-  <button id="room-join">加入房間</button>
-  <button id="room-ready" hidden>準備</button>
-  <button id="draw-offer" hidden>求和</button>
-  <button id="draw-accept" hidden>接受求和</button>
-  <button id="resign" hidden>投降</button>
-  <button id="bind-google" hidden>綁定 Google</button>
-  <button id="go-offline" hidden>回離線單人</button>
-</div>
-<div id="status"></div>
-<div id="board"></div>
-<div id="skills"></div>
-<div id="log"></div>
-<p>規則：先移動一顆棋子，再由任一友軍放一次技能（或結束回合）。審判庭踏入海水、海嗣踏入燈光會受困一回合。擊破對方核心獲勝；核心有護盾擋第一次攻擊。</p>
+<header>
+  <h1><span class="lamp">🕯</span> 審判庭棋局：滿潮判令</h1>
+  <span class="subtitle">提燈照亮前路 · 深海退回深海</span>
+</header>
+<main>
+  <div id="board-wrap">
+    <div id="board" aria-label="棋盤"></div>
+    <p class="muted">先移動一顆棋子，再由任一友軍放一次技能或判令卡（或結束回合）。踏入敵對地板受困一回合，但獲得 1 資源。擊破對方核心獲勝；核心有護盾擋第一次攻擊。36 回合未分勝負依領地＋子力裁定。</p>
+  </div>
+  <aside>
+    <section class="panel">
+      <h2>戰況</h2>
+      <div id="status"></div>
+      <div id="line"></div>
+      <div id="log"></div>
+      <div id="captured"></div>
+      <div id="choices"></div>
+      <div id="skills"></div>
+      <div id="cards"></div>
+    </section>
+    <section class="panel">
+      <h2>對局</h2>
+      <div class="controls">
+        <label>難度
+          <select id="difficulty">
+            <option value="beginner">入門</option>
+            <option value="normal" selected>普通</option>
+            <option value="hard">困難</option>
+            <option value="challenge">挑戰</option>
+          </select>
+        </label>
+        <button id="restart">重開</button>
+        <button id="undo">悔棋</button>
+        <button id="flip">翻轉棋盤</button>
+        <label><input type="checkbox" id="cards-toggle"> 判令卡模式</label>
+      </div>
+      <div class="controls" style="margin-top:8px">
+        <label><input type="checkbox" id="set-hints" checked> 提示</label>
+        <label><input type="checkbox" id="set-lines" checked> 台詞</label>
+        <label><input type="checkbox" id="set-anim" checked> 動畫</label>
+      </div>
+    </section>
+    <section class="panel" id="online-panel" hidden>
+      <h2>雲端與連線</h2>
+      <div id="account" class="muted"></div>
+      <div class="controls">
+        <button id="cloud-new">雲端新局</button>
+        <button id="cloud-continue">繼續雲端存檔</button>
+        <button id="matchmake">快速配對</button>
+        <button id="matchmake-ai">配對＋AI 補位</button>
+      </div>
+      <div class="controls" style="margin-top:6px">
+        <button id="room-create">開房間</button>
+        <input id="room-code" placeholder="房間碼" size="9" maxlength="8">
+        <button id="room-join">加入房間</button>
+        <button id="room-spectate">觀戰</button>
+        <button id="room-ready" hidden>準備</button>
+        <button id="draw-offer" hidden>求和</button>
+        <button id="draw-accept" hidden>接受求和</button>
+        <button id="resign" hidden>投降</button>
+        <button id="bind-google" hidden>綁定 Google</button>
+        <button id="go-offline" hidden>回離線單人</button>
+      </div>
+      <div id="chat-log"></div>
+      <div class="controls">
+        <input id="chat-input" placeholder="房間聊天（200 字內）" maxlength="200" size="22">
+        <button id="chat-send">傳送</button>
+        <button class="emote" data-emote="提燈">提燈</button>
+        <button class="emote" data-emote="判決">判決</button>
+        <button class="emote" data-emote="好棋">好棋</button>
+        <button class="emote" data-emote="守住">守住</button>
+      </div>
+    </section>
+    <section class="panel" id="content-panel" hidden>
+      <h2>單人內容</h2>
+      <div class="controls">
+        <button id="tutorial-start">教學關</button>
+        <select id="puzzle-select"></select>
+        <button id="puzzle-start">殘局挑戰</button>
+      </div>
+      <div class="controls" style="margin-top:6px">
+        <select id="campaign-select"></select>
+        <button id="campaign-start">潮汐遠征</button>
+        <button id="daily-start">每日挑戰</button>
+      </div>
+      <div id="content-info" class="muted"></div>
+    </section>
+    <section class="panel" id="meta-panel" hidden>
+      <h2>成就 · 統計 · 排名 · 回放</h2>
+      <div class="controls">
+        <button id="show-achievements">成就</button>
+        <button id="show-stats">個人統計</button>
+        <button id="show-leaderboard">排行榜</button>
+        <button id="replay-load">載入最近回放</button>
+        <button id="replay-prev">◀ 上一步</button>
+        <button id="replay-next">下一步 ▶</button>
+      </div>
+      <div id="meta-info" class="muted"></div>
+    </section>
+  </aside>
+</main>
 <script src="./bundle.js"></script>
 </body>
 </html>

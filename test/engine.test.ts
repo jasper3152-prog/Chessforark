@@ -87,7 +87,7 @@ test('move then any ally may cast one skill; cost and cooldown enforced', () => 
   s = applySkill(s, { kind: 'skill', pieceId: rook.id, targetX: 3, targetY: 4 });
   assert.equal(s.resources.tribunal, before - 1);
   assert.equal(s.terrain[4][3], 'normal'); // sea -> normal, one step
-  assert.equal(piece(s, rook.id).cooldown, 2);
+  assert.equal(piece(s, rook.id).cooldown, 3); // balance: terrain skills cd 3
   assert.equal(s.turn, 'seaborn'); // skill ends the turn
 });
 

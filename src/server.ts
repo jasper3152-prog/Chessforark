@@ -14,7 +14,9 @@ import {
   IllegalActionError, RULES_VERSION, applyEvent, createGame, otherSide, replay,
 } from './engine.ts';
 import type { Difficulty, GameEvent, GameState, Side } from './engine.ts';
-import { aiTakeTurn } from './ai.ts';
+import { aiProfileFor, aiTakeTurn } from './ai.ts';
+import { ACHIEVEMENTS, CAMPAIGN, PUZZLES, TUTORIAL, dailyChallenge, evaluateAchievements, puzzleComplete } from './content.ts';
+import type { GameOptions } from './engine.ts';
 import { acceptWebSocket } from './ws.ts';
 import type { WsConnection } from './ws.ts';
 
@@ -61,12 +63,13 @@ export class HttpError extends Error {
   }
 }
 
-interface UserRow { id: string; display_name: string; google_sub: string | null; is_guest: number; created_at: number; }
+interface UserRow { id: string; display_name: string; google_sub: string | null; is_guest: number; created_at: number; rating?: number; }
 interface GameRow {
   id: string; mode: string; difficulty: string; rules_version: string;
   tribunal_user: string; seaborn_user: string | null; status: string;
   winner_side: string | null; winner_user: string | null; end_reason: string | null;
   seq: number; draw_offer_by: string | null; turn_deadline_at: number | null;
+  setup_json?: string | null; content_id?: string | null; rated?: number;
   created_at: number; updated_at: number; finished_at: number | null;
 }
 interface RoomRow {
@@ -114,14 +117,30 @@ export function createApp(options: AppOptions = {}) {
     CREATE TABLE IF NOT EXISTS settings (user_id TEXT PRIMARY KEY, json TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS oauth_states (
       state_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS progress (
+      user_id TEXT NOT NULL, key TEXT NOT NULL, value_json TEXT NOT NULL, updated_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, key));
+    CREATE TABLE IF NOT EXISTS user_achievements (
+      user_id TEXT NOT NULL, achievement_id TEXT NOT NULL, unlocked_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, achievement_id));
+    CREATE TABLE IF NOT EXISTS matchmaking (
+      user_id TEXT PRIMARY KEY, rating INTEGER NOT NULL, fill_ai INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
   `);
+  // Migrations for databases created by earlier versions.
+  const columns = (table: string): string[] =>
+    (db.prepare('PRAGMA table_info(' + table + ')').all() as { name: string }[]).map((r) => r.name);
+  if (!columns('users').includes('rating')) db.exec('ALTER TABLE users ADD COLUMN rating INTEGER NOT NULL DEFAULT 1200');
+  if (!columns('games').includes('setup_json')) db.exec('ALTER TABLE games ADD COLUMN setup_json TEXT');
+  if (!columns('games').includes('content_id')) db.exec('ALTER TABLE games ADD COLUMN content_id TEXT');
+  if (!columns('games').includes('rated')) db.exec('ALTER TABLE games ADD COLUMN rated INTEGER NOT NULL DEFAULT 0');
 
   // ---- in-memory runtime state (timers, sockets) ----
-  interface Client { ws: WsConnection; userId: string; roomCode: string | null; }
+  interface Client { ws: WsConnection; userId: string; roomCode: string | null; spectating?: boolean; }
   const clients = new Set<Client>();
   const moveTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const disconnectTimers = new Map<string, ReturnType<typeof setTimeout>>(); // key gameId:userId
   const rateBuckets = new Map<string, number[]>();
+  const roomChats = new Map<string, { userId: string; name: string; text: string; at: number; emote?: boolean }[]>();
 
   function rateLimit(key: string, limit: number, windowMs: number): void {
     const t = now();
@@ -133,7 +152,7 @@ export function createApp(options: AppOptions = {}) {
 
   // ---- users / sessions ----
   function publicUser(u: UserRow) {
-    return { id: u.id, displayName: u.display_name, isGuest: u.is_guest === 1, bound: !!u.google_sub };
+    return { id: u.id, displayName: u.display_name, isGuest: u.is_guest === 1, bound: !!u.google_sub, rating: u.rating ?? 1200 };
   }
   function createSession(userId: string): string {
     const token = newToken();
@@ -173,7 +192,8 @@ export function createApp(options: AppOptions = {}) {
   function gameState(game: GameRow): GameState {
     const cached = stateCache.get(game.id);
     if (cached && cached.seq === game.seq) return cached.state;
-    const state = replay(game.difficulty as Difficulty, gameEvents(game.id));
+    const state = replay(game.difficulty as Difficulty, gameEvents(game.id),
+      game.setup_json ? JSON.parse(game.setup_json) as GameOptions : {});
     stateCache.set(game.id, { seq: game.seq, state });
     return state;
   }
@@ -190,7 +210,7 @@ export function createApp(options: AppOptions = {}) {
       yourSide: sideOfUser(game, viewerId),
       winnerSide: game.winner_side, endReason: game.end_reason,
       drawOfferBy: game.draw_offer_by,
-      turnDeadlineAt: game.turn_deadline_at,
+      turnDeadlineAt: game.turn_deadline_at, contentId: game.content_id ?? null,
       createdAt: game.created_at, updatedAt: game.updated_at,
       state,
     };
@@ -232,8 +252,83 @@ export function createApp(options: AppOptions = {}) {
     db.prepare("UPDATE rooms SET status = 'finished' WHERE game_id = ?").run(game.id);
     const updated = getGame(game.id) as GameRow;
     writeRecords(updated, gameState(updated));
+    if (updated.mode === 'online' && updated.seaborn_user && !updated.rated) applyElo(updated);
+    recordContentProgress(updated);
+    for (const uid of [updated.tribunal_user, updated.seaborn_user]) {
+      if (uid) refreshAchievements(uid);
+    }
     broadcastGame(updated);
     return updated;
+  }
+
+
+  // ---- Elo, progress, achievements ----
+  function applyElo(game: GameRow): void {
+    const a = db.prepare('SELECT * FROM users WHERE id = ?').get(game.tribunal_user) as UserRow;
+    const b = db.prepare('SELECT * FROM users WHERE id = ?').get(game.seaborn_user) as UserRow;
+    if (!a || !b) return;
+    const ra = a.rating ?? 1200; const rb = b.rating ?? 1200;
+    const expectedA = 1 / (1 + Math.pow(10, (rb - ra) / 400));
+    const scoreA = !game.winner_side ? 0.5 : game.winner_side === 'tribunal' ? 1 : 0;
+    const delta = Math.round(32 * (scoreA - expectedA));
+    db.prepare('UPDATE users SET rating = ? WHERE id = ?').run(ra + delta, a.id);
+    db.prepare('UPDATE users SET rating = ? WHERE id = ?').run(rb - delta, b.id);
+    db.prepare('UPDATE games SET rated = 1 WHERE id = ?').run(game.id);
+  }
+  function getProgress(userId: string): Record<string, unknown> {
+    const rows = db.prepare('SELECT key, value_json FROM progress WHERE user_id = ?').all(userId) as { key: string; value_json: string }[];
+    const out: Record<string, unknown> = {};
+    for (const r of rows) out[r.key] = JSON.parse(r.value_json);
+    return out;
+  }
+  function setProgress(userId: string, key: string, value: unknown): void {
+    db.prepare(`INSERT INTO progress (user_id, key, value_json, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(user_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`)
+      .run(userId, key, JSON.stringify(value), now());
+  }
+  function recordContentProgress(game: GameRow): void {
+    if (!game.content_id || game.winner_side !== 'tribunal') return;
+    const [kind, id] = game.content_id.split(':');
+    const progress = getProgress(game.tribunal_user);
+    const list = (key: string): string[] => Array.isArray(progress[key]) ? progress[key] as string[] : [];
+    if (kind === 'puzzle' && !list('puzzles').includes(id)) setProgress(game.tribunal_user, 'puzzles', [...list('puzzles'), id]);
+    if (kind === 'campaign' && !list('campaign').includes(id)) setProgress(game.tribunal_user, 'campaign', [...list('campaign'), id]);
+    if (kind === 'daily' && !list('daily').includes(id)) setProgress(game.tribunal_user, 'daily', [...list('daily'), id]);
+    if (kind === 'tutorial') setProgress(game.tribunal_user, 'tutorial', true);
+  }
+  function refreshAchievements(userId: string): string[] {
+    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as UserRow | undefined;
+    if (!user) return [];
+    const records = db.prepare('SELECT * FROM records WHERE user_id = ?').all(userId) as Record<string, unknown>[];
+    const progress = getProgress(userId);
+    const list = (key: string): string[] => Array.isArray(progress[key]) ? progress[key] as string[] : [];
+    // Per-game detail for the most recent wins (bounded work).
+    let trappedInWin = 0; let skillsInWin = 0; let ireneAliveWin = false;
+    let comebackWin = false; let speedWin = false; let cardsWin = false;
+    const winGames = db.prepare(
+      "SELECT * FROM games WHERE status = 'finished' AND winner_user = ? ORDER BY finished_at DESC LIMIT 30",
+    ).all(userId) as GameRow[];
+    for (const g of winGames) {
+      const st = gameState(g);
+      trappedInWin = Math.max(trappedInWin, st.stats.trapped);
+      skillsInWin = Math.max(skillsInWin, st.stats.skills);
+      if (st.pieces.some((q) => q.alive && q.side === 'tribunal' && q.type === 'queen')) ireneAliveWin = true;
+      if (st.ireneDefeated) comebackWin = true;
+      if (st.round <= 15) speedWin = true;
+      if (st.cardsEnabled) cardsWin = true;
+    }
+    const unlocked = evaluateAchievements({
+      wins: records.filter((r) => r.result === 'win').length,
+      onlineWins: records.filter((r) => r.result === 'win' && r.mode === 'online').length,
+      puzzlesDone: list('puzzles').length,
+      campaignDone: list('campaign').length,
+      dailyDone: list('daily').length,
+      cardsWin, trappedInWin, skillsInWin, ireneAliveWin, comebackWin, speedWin,
+      rating: user.rating ?? 1200,
+    });
+    const insert = db.prepare('INSERT OR IGNORE INTO user_achievements (user_id, achievement_id, unlocked_at) VALUES (?, ?, ?)');
+    for (const id of unlocked) insert.run(userId, id, now());
+    return unlocked;
   }
 
   // ---- timers (online games) ----
@@ -337,14 +432,21 @@ export function createApp(options: AppOptions = {}) {
       throw err;
     }
     let updated = appendEvents(game, [event], userId);
-    if (next.winner) return finishGame(updated, next.winner, 'core');
-    // Solo: the AI answers immediately on the server, same engine.
-    if (updated.mode === 'solo' && next.turn === 'seaborn') {
+    if (next.phase === 'over') return finishGame(updated, next.winner, next.endReason || 'core');
+    const goalDone = checkContentGoal(updated, next);
+    if (goalDone) return goalDone;
+    // Solo-like modes: the AI answers immediately on the server, same engine.
+    if (updated.mode !== 'online' && next.turn === 'seaborn') {
       const before = next.log.length;
-      const result = aiTakeTurn(next, 20261225 + updated.seq, updated.difficulty === 'challenge' ? 1.4 : 1);
+      const profile = aiProfileFor(updated.difficulty as Difficulty, 'seaborn');
+      const result = aiTakeTurn(next, 20261225 + updated.seq, profile.aggression, profile);
       const aiEvents = result.state.log.slice(before);
       updated = appendEvents(updated, aiEvents, null);
-      if (result.state.winner) return finishGame(updated, result.state.winner, 'core');
+      if (result.state.phase === 'over') {
+        return finishGame(updated, result.state.winner, result.state.endReason || 'core');
+      }
+      const afterAi = checkContentGoal(updated, result.state);
+      if (afterAi) return afterAi;
     }
     if (updated.mode === 'online') {
       // New side to move gets a fresh clock; same side (skill phase) keeps it.
@@ -353,6 +455,18 @@ export function createApp(options: AppOptions = {}) {
       broadcastGame(updated);
     }
     return updated;
+  }
+
+  function checkContentGoal(game: GameRow, state: GameState): GameRow | null {
+    if (!game.content_id) return null;
+    const [kind, id] = game.content_id.split(':');
+    if (kind === 'puzzle' || kind === 'daily') {
+      const puzzle = PUZZLES.find((p) => p.id === (kind === 'daily' ? dailyChallenge(id).puzzleId : id));
+      if (!puzzle) return null;
+      if (puzzleComplete(puzzle, state)) return finishGame(game, 'tribunal', 'content-goal');
+      if (state.round > puzzle.maxRounds + 1) return finishGame(game, 'seaborn', 'content-failed');
+    }
+    return null;
   }
 
   function validateEventShape(raw: unknown): GameEvent {
@@ -374,6 +488,19 @@ export function createApp(options: AppOptions = {}) {
       if (e.extraToX !== undefined || e.extraToY !== undefined) {
         if (!int(e.extraToX) || !int(e.extraToY)) throw new HttpError(400, 'bad_event', '連跳格式錯誤');
         event.extraToX = e.extraToX; event.extraToY = e.extraToY;
+      }
+      return event;
+    }
+    if (e.kind === 'card') {
+      if (typeof e.cardId !== 'string') throw new HttpError(400, 'bad_event', '判令卡格式錯誤');
+      const event: Extract<GameEvent, { kind: 'card' }> = { kind: 'card', cardId: e.cardId };
+      if (e.targetPieceId !== undefined) {
+        if (typeof e.targetPieceId !== 'string') throw new HttpError(400, 'bad_event', '判令卡目標格式錯誤');
+        event.targetPieceId = e.targetPieceId;
+      }
+      if (e.targetX !== undefined || e.targetY !== undefined) {
+        if (!int(e.targetX) || !int(e.targetY)) throw new HttpError(400, 'bad_event', '判令卡目標格格式錯誤');
+        event.targetX = e.targetX; event.targetY = e.targetY;
       }
       return event;
     }
@@ -443,6 +570,11 @@ export function createApp(options: AppOptions = {}) {
       } else if (guestSettings) {
         db.prepare('DELETE FROM settings WHERE user_id = ?').run(guest.id);
       }
+      db.prepare('UPDATE OR IGNORE progress SET user_id = ? WHERE user_id = ?').run(target.id, guest.id);
+      db.prepare('DELETE FROM progress WHERE user_id = ?').run(guest.id);
+      db.prepare('UPDATE OR IGNORE user_achievements SET user_id = ? WHERE user_id = ?').run(target.id, guest.id);
+      db.prepare('DELETE FROM user_achievements WHERE user_id = ?').run(guest.id);
+      db.prepare('DELETE FROM matchmaking WHERE user_id = ?').run(guest.id);
       db.prepare('DELETE FROM oauth_states WHERE user_id = ?').run(guest.id);
       db.prepare('DELETE FROM users WHERE id = ?').run(guest.id);
       db.prepare('COMMIT').run();
@@ -606,11 +738,37 @@ export function createApp(options: AppOptions = {}) {
     if (path === '/api/games' && method === 'POST') {
       rateLimit('games:' + user.id, 120, 60_000);
       const body = await readJson(req);
-      const difficulty = DIFFICULTIES.includes(body.difficulty as Difficulty) ? body.difficulty as Difficulty : 'normal';
+      let difficulty = DIFFICULTIES.includes(body.difficulty as Difficulty) ? body.difficulty as Difficulty : 'normal';
+      let mode = 'solo';
+      let contentId: string | null = null;
+      let gameOptions: GameOptions = body.cards === true ? { cards: true, seed: Math.floor(Math.random() * 1e9) } : {};
+      // Content is resolved server-side; clients never supply raw setups.
+      if (typeof body.content === 'string') {
+        const [kind, id] = body.content.split(':');
+        if (kind === 'puzzle') {
+          const puzzle = PUZZLES.find((q) => q.id === id);
+          if (!puzzle) throw new HttpError(404, 'content_not_found', '找不到這個殘局');
+          difficulty = puzzle.difficulty; gameOptions = puzzle.options; mode = 'puzzle'; contentId = body.content;
+        } else if (kind === 'campaign') {
+          const stage = CAMPAIGN.find((q) => q.id === id);
+          if (!stage) throw new HttpError(404, 'content_not_found', '找不到這個關卡');
+          difficulty = stage.difficulty; gameOptions = stage.options; mode = 'campaign'; contentId = body.content;
+        } else if (kind === 'daily') {
+          const date = /^\d{4}-\d{2}-\d{2}$/.test(id || '') ? id : new Date().toISOString().slice(0, 10);
+          const daily = dailyChallenge(date);
+          const puzzle = PUZZLES.find((q) => q.id === daily.puzzleId) as typeof PUZZLES[number];
+          difficulty = daily.difficulty; gameOptions = puzzle.options; mode = 'daily'; contentId = 'daily:' + date;
+        } else if (kind === 'tutorial') {
+          difficulty = TUTORIAL.difficulty; gameOptions = TUTORIAL.options; mode = 'tutorial'; contentId = 'tutorial:tutorial';
+        } else {
+          throw new HttpError(400, 'bad_content', '未知的內容種類');
+        }
+      }
       const id = randomUUID();
       const t = now();
-      db.prepare(`INSERT INTO games (id, mode, difficulty, rules_version, tribunal_user, seaborn_user, created_at, updated_at)
-        VALUES (?, 'solo', ?, ?, ?, NULL, ?, ?)`).run(id, difficulty, RULES_VERSION, user.id, t, t);
+      db.prepare(`INSERT INTO games (id, mode, difficulty, rules_version, tribunal_user, seaborn_user, created_at, updated_at, setup_json, content_id)
+        VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`)
+        .run(id, mode, difficulty, RULES_VERSION, user.id, t, t, JSON.stringify(gameOptions), contentId);
       return sendJson(res, 201, { game: gameView(getGame(id) as GameRow, user.id) });
     }
     if (path === '/api/games' && method === 'GET') {
@@ -625,14 +783,14 @@ export function createApp(options: AppOptions = {}) {
         })),
       });
     }
-    const gameMatch = path.match(/^\/api\/games\/([0-9a-f-]{36})(\/(events|resign|replay))?$/);
+    const gameMatch = path.match(/^\/api\/games\/([0-9a-f-]{36})(\/(events|resign|replay|undo))?$/);
     if (gameMatch) {
       const game = getGame(gameMatch[1]);
       if (!game || !sideOfUser(game, user.id)) throw new HttpError(404, 'game_not_found', '找不到這場棋局');
       const action = gameMatch[3];
       if (!action && method === 'GET') return sendJson(res, 200, { game: gameView(game, user.id) });
       if (!action && method === 'DELETE') {
-        if (game.mode !== 'solo') throw new HttpError(403, 'cannot_delete', '連線對局不能刪除');
+        if (game.mode === 'online') throw new HttpError(403, 'cannot_delete', '連線對局不能刪除');
         db.prepare('DELETE FROM moves WHERE game_id = ?').run(game.id);
         db.prepare('DELETE FROM games WHERE id = ?').run(game.id);
         return sendJson(res, 200, { ok: true });
@@ -646,13 +804,30 @@ export function createApp(options: AppOptions = {}) {
         const updated = resignGame(game, user.id);
         return sendJson(res, 200, { game: gameView(updated, user.id) });
       }
+      if (action === 'undo' && method === 'POST') {
+        if (game.mode === 'online') throw new HttpError(403, 'cannot_undo', '連線對局不能悔棋');
+        if (game.status !== 'active') throw new HttpError(409, 'game_finished', '對局已結束');
+        const events = gameEvents(game.id);
+        // Roll back to the start of the player's last turn (their last move).
+        let cut = -1;
+        for (let i = events.length - 1; i >= 0; i--) {
+          const ev = events[i];
+          if (ev.kind === 'move' && ev.pieceId.startsWith('tribunal-')) { cut = i; break; }
+        }
+        if (cut < 0) throw new HttpError(409, 'nothing_to_undo', '沒有可悔的棋');
+        db.prepare('DELETE FROM moves WHERE game_id = ? AND seq >= ?').run(game.id, cut);
+        db.prepare('UPDATE games SET seq = ?, updated_at = ? WHERE id = ?').run(cut, now(), game.id);
+        stateCache.delete(game.id);
+        return sendJson(res, 200, { game: gameView(getGame(game.id) as GameRow, user.id) });
+      }
       if (action === 'replay' && method === 'GET') {
         const events = gameEvents(game.id);
         return sendJson(res, 200, {
           gameId: game.id, mode: game.mode, difficulty: game.difficulty,
           rulesVersion: game.rules_version, winnerSide: game.winner_side,
           endReason: game.end_reason, events,
-          finalState: replay(game.difficulty as Difficulty, events),
+          options: game.setup_json ? JSON.parse(game.setup_json) : {},
+          finalState: gameState(game),
         });
       }
     }
@@ -668,6 +843,128 @@ export function createApp(options: AppOptions = {}) {
       });
     }
 
+
+    // --- content / progress / achievements / stats / leaderboard ---
+    if (path === '/api/content' && method === 'GET') {
+      const today = new Date().toISOString().slice(0, 10);
+      return sendJson(res, 200, {
+        puzzles: PUZZLES.map((q) => ({ id: q.id, title: q.title, brief: q.brief, goalLabel: q.goalLabel, maxRounds: q.maxRounds, difficulty: q.difficulty })),
+        campaign: CAMPAIGN.map((q) => ({ id: q.id, title: q.title, brief: q.brief, difficulty: q.difficulty })),
+        tutorial: { title: TUTORIAL.title, steps: TUTORIAL.steps },
+        daily: dailyChallenge(today),
+        progress: getProgress(user.id),
+      });
+    }
+    if (path === '/api/progress' && method === 'GET') {
+      return sendJson(res, 200, { progress: getProgress(user.id) });
+    }
+    if (path === '/api/achievements' && method === 'GET') {
+      refreshAchievements(user.id);
+      const rows = db.prepare('SELECT achievement_id, unlocked_at FROM user_achievements WHERE user_id = ?').all(user.id) as { achievement_id: string; unlocked_at: number }[];
+      const unlocked = new Map(rows.map((r) => [r.achievement_id, r.unlocked_at]));
+      return sendJson(res, 200, {
+        achievements: ACHIEVEMENTS.map((a) => ({ ...a, unlockedAt: unlocked.get(a.id) ?? null })),
+      });
+    }
+    if (path === '/api/stats' && method === 'GET') {
+      const records = db.prepare('SELECT * FROM records WHERE user_id = ?').all(user.id) as Record<string, unknown>[];
+      const byMode: Record<string, { total: number; wins: number }> = {};
+      for (const r of records) {
+        const m = String(r.mode);
+        byMode[m] = byMode[m] || { total: 0, wins: 0 };
+        byMode[m].total += 1;
+        if (r.result === 'win') byMode[m].wins += 1;
+      }
+      const skillRows = db.prepare(
+        `SELECT m.event_json FROM moves m JOIN games g ON g.id = m.game_id
+         WHERE m.actor_user = ? AND m.event_json LIKE '%"skill"%' LIMIT 5000`,
+      ).all(user.id) as { event_json: string }[];
+      const skillUse: Record<string, number> = {};
+      for (const row of skillRows) {
+        try {
+          const ev = JSON.parse(row.event_json) as { pieceId?: string };
+          const type = (ev.pieceId || '').split('-')[1] || 'unknown';
+          skillUse[type] = (skillUse[type] || 0) + 1;
+        } catch { /* ignore */ }
+      }
+      const wins = records.filter((r) => r.result === 'win').length;
+      return sendJson(res, 200, {
+        rating: user.rating ?? 1200,
+        total: records.length, wins,
+        losses: records.filter((r) => r.result === 'loss').length,
+        draws: records.filter((r) => r.result === 'draw').length,
+        winRate: records.length ? wins / records.length : 0,
+        avgRounds: records.length ? records.reduce((a, r) => a + Number(r.rounds), 0) / records.length : 0,
+        byMode, skillUse,
+        progress: getProgress(user.id),
+      });
+    }
+    if (path === '/api/leaderboard' && method === 'GET') {
+      const rows = db.prepare(
+        `SELECT u.display_name, u.rating,
+           (SELECT COUNT(*) FROM records r WHERE r.user_id = u.id AND r.mode = 'online' AND r.result = 'win') AS wins,
+           (SELECT COUNT(*) FROM records r WHERE r.user_id = u.id AND r.mode = 'online') AS games
+         FROM users u ORDER BY u.rating DESC LIMIT 50`,
+      ).all() as Record<string, unknown>[];
+      return sendJson(res, 200, {
+        leaderboard: rows.map((r) => ({ displayName: r.display_name, rating: r.rating, wins: r.wins, games: r.games })),
+      });
+    }
+
+    // --- matchmaking ---
+    if (path === '/api/matchmaking' && method === 'POST') {
+      rateLimit('matchmaking:' + user.id, 60, 60_000);
+      const body = await readJson(req);
+      const fillAi = body.fillAi === true;
+      const rating = user.rating ?? 1200;
+      const waiting = db.prepare(
+        'SELECT * FROM matchmaking WHERE user_id != ? ORDER BY ABS(rating - ?) ASC, created_at ASC LIMIT 1',
+      ).get(user.id, rating) as { user_id: string } | undefined;
+      if (waiting) {
+        db.prepare('DELETE FROM matchmaking WHERE user_id IN (?, ?)').run(user.id, waiting.user_id);
+        // Waiting player hosts (tribunal); create a playing room directly.
+        let code = roomCode();
+        while (getRoom(code)) code = roomCode();
+        const gameId = randomUUID();
+        const t = now();
+        db.prepare(`INSERT INTO games (id, mode, difficulty, rules_version, tribunal_user, seaborn_user, created_at, updated_at)
+          VALUES (?, 'online', 'hard', ?, ?, ?, ?, ?)`).run(gameId, RULES_VERSION, waiting.user_id, user.id, t, t);
+        db.prepare(`INSERT INTO rooms (code, host_user, guest_user, game_id, status, host_ready, guest_ready, created_at, expires_at)
+          VALUES (?, ?, ?, ?, 'playing', 1, 1, ?, ?)`).run(code, waiting.user_id, user.id, gameId, t, t + roomTtlMs);
+        armMoveTimer(getGame(gameId) as GameRow);
+        const room = getRoom(code) as RoomRow;
+        broadcastRoom(room);
+        return sendJson(res, 200, { matched: true, room: roomView(room, user.id), game: gameView(getGame(gameId) as GameRow, user.id) });
+      }
+      if (fillAi) {
+        db.prepare('DELETE FROM matchmaking WHERE user_id = ?').run(user.id);
+        const id = randomUUID();
+        const t = now();
+        db.prepare(`INSERT INTO games (id, mode, difficulty, rules_version, tribunal_user, seaborn_user, created_at, updated_at)
+          VALUES (?, 'solo', 'hard', ?, ?, NULL, ?, ?)`).run(id, RULES_VERSION, user.id, t, t);
+        return sendJson(res, 200, { matched: true, aiFill: true, game: gameView(getGame(id) as GameRow, user.id) });
+      }
+      db.prepare(`INSERT INTO matchmaking (user_id, rating, fill_ai, created_at) VALUES (?, ?, ?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET rating = excluded.rating, fill_ai = excluded.fill_ai, created_at = excluded.created_at`)
+        .run(user.id, rating, fillAi ? 1 : 0, now());
+      return sendJson(res, 202, { matched: false, waiting: true });
+    }
+    if (path === '/api/matchmaking' && method === 'GET') {
+      const mine = db.prepare('SELECT * FROM matchmaking WHERE user_id = ?').get(user.id);
+      const room = db.prepare(
+        "SELECT * FROM rooms WHERE (host_user = ? OR guest_user = ?) AND status = 'playing' ORDER BY created_at DESC LIMIT 1",
+      ).get(user.id, user.id) as RoomRow | undefined;
+      return sendJson(res, 200, {
+        waiting: !!mine,
+        room: room ? roomView(room, user.id) : null,
+        game: room?.game_id ? gameView(getGame(room.game_id) as GameRow, user.id) : null,
+      });
+    }
+    if (path === '/api/matchmaking' && method === 'DELETE') {
+      db.prepare('DELETE FROM matchmaking WHERE user_id = ?').run(user.id);
+      return sendJson(res, 200, { ok: true });
+    }
+
     // --- rooms ---
     if (path === '/api/rooms' && method === 'POST') {
       rateLimit('rooms:' + user.id, 60, 60_000);
@@ -678,7 +975,7 @@ export function createApp(options: AppOptions = {}) {
       const room = getRoom(code) as RoomRow;
       return sendJson(res, 201, { room: roomView(room, user.id) });
     }
-    const roomMatch = path.match(/^\/api\/rooms\/([A-Za-z0-9]{4,16})(\/(join|ready|draw-offer|draw-accept|draw-decline))?$/);
+    const roomMatch = path.match(/^\/api\/rooms\/([A-Za-z0-9]{4,16})(\/(join|ready|draw-offer|draw-accept|draw-decline|spectate))?$/);
     if (roomMatch) {
       const room = getRoom(roomMatch[1]);
       if (!room) throw new HttpError(404, 'room_not_found', '房間碼不存在或已過期');
@@ -687,6 +984,14 @@ export function createApp(options: AppOptions = {}) {
         requireRoomParticipant(room, user.id);
         const game = room.game_id ? getGame(room.game_id) : null;
         return sendJson(res, 200, { room: roomView(room, user.id), game: game ? gameView(game, user.id) : null });
+      }
+      if (action === 'spectate' && method === 'GET') {
+        const game = room.game_id ? getGame(room.game_id) : null;
+        return sendJson(res, 200, {
+          room: roomView(room, user.id), spectating: true,
+          game: game ? gameView(game, user.id) : null,
+          chat: roomChats.get(room.code) || [],
+        });
       }
       if (action === 'join' && method === 'POST') {
         rateLimit('join:' + ip, 120, 60_000);
@@ -746,6 +1051,37 @@ export function createApp(options: AppOptions = {}) {
         const game = room.game_id ? getGame(room.game_id) : null;
         sendTo(client, { type: 'room', room: roomView(room, client.userId), game: game ? gameView(game, client.userId) : null });
         broadcastRoom(room);
+        return;
+      }
+      if (msg.type === 'joinSpectate' && typeof msg.code === 'string') {
+        const room = getRoom(msg.code);
+        if (!room) throw new HttpError(404, 'room_not_found', '房間碼不存在或已過期');
+        client.roomCode = room.code;
+        client.spectating = true;
+        const game = room.game_id ? getGame(room.game_id) : null;
+        sendTo(client, {
+          type: 'room', room: roomView(room, client.userId), spectating: true,
+          game: game ? gameView(game, client.userId) : null,
+          chat: roomChats.get(room.code) || [],
+        });
+        return;
+      }
+      if ((msg.type === 'chat' || msg.type === 'emote') && typeof msg.text === 'string') {
+        if (!client.roomCode) throw new HttpError(400, 'no_room', '尚未加入房間');
+        if (client.spectating) throw new HttpError(403, 'spectator_readonly', '觀戰者不能發言');
+        const EMOTES = ['提燈', '判決', '退潮', '守住', '好棋', '再來一局'];
+        const text = msg.type === 'emote'
+          ? (EMOTES.includes(msg.text) ? msg.text : '')
+          : msg.text.trim().slice(0, 200);
+        if (!text) throw new HttpError(400, 'bad_chat', '訊息為空或不允許的快捷訊息');
+        rateLimit('chat:' + client.userId, 10, 10_000);
+        const sender = db.prepare('SELECT * FROM users WHERE id = ?').get(client.userId) as UserRow;
+        const entry = { userId: client.userId, name: sender.display_name, text, at: now(), emote: msg.type === 'emote' };
+        const list = [...(roomChats.get(client.roomCode) || []), entry].slice(-50);
+        roomChats.set(client.roomCode, list);
+        for (const c of clients) {
+          if (c.roomCode === client.roomCode) sendTo(c, { type: 'chat', chat: entry });
+        }
         return;
       }
       if (msg.type === 'event' && typeof msg.gameId === 'string') {

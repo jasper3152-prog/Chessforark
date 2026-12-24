@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const parts = ['src/engine.ts', 'src/ai.ts', 'web/app.ts'].map((rel) => {
+const parts = ['src/engine.ts', 'src/content.ts', 'src/ai.ts', 'web/app.ts'].map((rel) => {
   const source = readFileSync(join(root, rel), 'utf8');
   const js = stripTypeScriptTypes(source, { mode: 'strip' });
   return js

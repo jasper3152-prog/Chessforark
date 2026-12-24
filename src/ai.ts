@@ -1,9 +1,12 @@
-// Scoring AI shared by the web frontend and the balance simulator.
+// Scoring AI shared by the web frontend, backend and balance simulator.
 // Deterministic for a given (state, seed): no Math.random.
-import type { GameState, Move, PieceType, Side, SkillAction } from './engine.ts';
+// Depth-2 search (own turn incl. skill/card, then opponent best reply)
+// with candidate pruning and a hard time cap; difficulty profiles vary
+// search depth, blunder rate and aggression for the seaborn side.
+import type { CardAction, Difficulty, GameState, Move, PieceType, Side, SkillAction } from './engine.ts';
 import {
-  applyEndTurn, applyLegalMove, applyLegalSkill, legalMoves, legalSkills,
-  otherSide, terrainCounts, willBeTrapped,
+  applyEndTurn, applyLegalCard, applyLegalMove, applyLegalSkill, legalCards,
+  legalMoves, legalSkills, otherSide, terrainCounts, willBeTrapped,
 } from './engine.ts';
 
 const VALUES: Record<PieceType, number> = {
@@ -11,23 +14,44 @@ const VALUES: Record<PieceType, number> = {
 };
 
 export function evaluate(state: GameState, side: Side): number {
-  if (state.winner) return state.winner === side ? 1000000 : -1000000;
+  if (state.phase === 'over') {
+    if (!state.winner) return 0;
+    return state.winner === side ? 1000000 : -1000000;
+  }
   let score = 0;
   for (const piece of state.pieces) {
     if (!piece.alive) continue;
     let value = VALUES[piece.type];
-    if (piece.type === 'king' && piece.shield) value += 250;
-    if (willBeTrapped(state, piece)) value -= VALUES[piece.type] * 0.45;
+    if (piece.type === 'king' && piece.shield) value += 180;
+    if (willBeTrapped(state, piece)) value -= VALUES[piece.type] * 0.35;
     if (piece.marked) value -= 40;
-    // Advancement toward the enemy home rows.
+    if (piece.cooldown === 0 && piece.type !== 'pawn') value += 8;
     const advance = piece.side === 'tribunal' ? 7 - piece.y : piece.y;
-    value += advance * (piece.type === 'pawn' ? 6 : 2);
+    value += advance * (piece.type === 'pawn' ? 7 : 2);
+    // Central control helps reach the enemy core.
+    value += (3.5 - Math.abs(piece.x - 3.5)) * 3;
     score += piece.side === side ? value : -value;
   }
   const counts = terrainCounts(state);
   const territory = side === 'tribunal' ? counts.light - counts.sea : counts.sea - counts.light;
-  score += territory * 12;
-  score += (state.resources[side] - state.resources[otherSide(side)]) * 18;
+  score += territory * 9;
+  score += (state.resources[side] - state.resources[otherSide(side)]) * 26;
+  if (state.ireneDefeated) score += side === 'seaborn' ? 60 : -60;
+  // Core pressure: heavy pieces near the enemy core threaten shield/core.
+  const enemyKing = state.pieces.find((q) => q.alive && q.side !== side && q.type === 'king');
+  const ownKing = state.pieces.find((q) => q.alive && q.side === side && q.type === 'king');
+  for (const piece of state.pieces) {
+    if (!piece.alive || piece.type === 'king' || piece.type === 'pawn') continue;
+    const weight = piece.type === 'queen' ? 26 : piece.type === 'rook' ? 16 : 12;
+    if (piece.side === side && enemyKing) {
+      const d = Math.max(Math.abs(piece.x - enemyKing.x), Math.abs(piece.y - enemyKing.y));
+      score += Math.max(0, 5 - d) * weight * (enemyKing.shield ? 0.7 : 1.3);
+    }
+    if (piece.side !== side && ownKing) {
+      const d = Math.max(Math.abs(piece.x - ownKing.x), Math.abs(piece.y - ownKing.y));
+      score -= Math.max(0, 5 - d) * weight * (ownKing.shield ? 0.7 : 1.3);
+    }
+  }
   return score;
 }
 
@@ -37,44 +61,109 @@ function jitter(seed: number, index: number): number {
   return (h % 1000) / 1000;
 }
 
+export interface AiProfile { depth: number; blunder: number; aggression: number; timeLimitMs: number; width?: number; }
+export function aiProfileFor(difficulty: Difficulty, side: Side): AiProfile {
+  if (side === 'tribunal') return { depth: 2, blunder: 0, aggression: 1, timeLimitMs: 800 };
+  switch (difficulty) {
+    case 'beginner': return { depth: 2, blunder: 0.38, aggression: 0.8, timeLimitMs: 600, width: 6 };
+    case 'normal': return { depth: 2, blunder: 0.1, aggression: 1, timeLimitMs: 600 };
+    case 'hard': return { depth: 2, blunder: 0, aggression: 1.05, timeLimitMs: 900, width: 10 };
+    case 'challenge': return { depth: 2, blunder: 0, aggression: 1.25, timeLimitMs: 1200, width: 12 };
+  }
+}
+
 export interface AiTurn {
   state: GameState;
   move: Move | null;
   skill: SkillAction | null;
+  card: CardAction | null;
+  elapsedMs: number;
 }
 
-/** Play one full side turn: best move by 1-ply evaluation, then best skill if it helps. */
-export function aiTakeTurn(state: GameState, seed: number = 1, aggression: number = 1): AiTurn {
-  const side = state.turn;
-  const moves = legalMoves(state);
-  if (moves.length === 0) {
-    return { state: applyEndTurn(state), move: null, skill: null };
-  }
-  let bestMove: Move = moves[0];
-  let bestState: GameState | null = null;
-  let bestScore = -Infinity;
-  moves.forEach((move, i) => {
-    const after = applyLegalMove(state, move);
-    let score = evaluate(after, side) + jitter(seed + state.turnIndex, i) * 8;
-    if (move.captureId) score += 10 * aggression;
-    // Personality: seaborn hunters/pawns press forward, tribunal guards light.
-    if (side === 'seaborn' && move.toY > move.fromY) score += 4 * aggression;
-    if (score > bestScore) { bestScore = score; bestMove = move; bestState = after; }
-  });
-  let current = bestState as GameState;
-  if (current.phase === 'over') return { state: current, move: bestMove, skill: null };
+interface Outcome { state: GameState; move: Move; skill: SkillAction | null; card: CardAction | null; quick: number; }
 
-  const skills = legalSkills(current);
-  let chosen: SkillAction | null = null;
-  let chosenState: GameState | null = null;
-  let chosenScore = evaluate(current, side) + 6; // only spend if clearly useful
-  skills.forEach((skill, i) => {
-    const after = applyLegalSkill(current, skill);
-    const score = evaluate(after, side) + jitter(seed + 99, i) * 4;
-    if (score > chosenScore) { chosenScore = score; chosen = skill; chosenState = after; }
-  });
-  if (chosen && chosenState) {
-    return { state: chosenState, move: bestMove, skill: chosen };
+/** All pruned full-turn outcomes (move + optional skill/card, or end turn). */
+function turnOutcomes(state: GameState, side: Side, moveLimit: number, seed: number, aggression: number): Outcome[] {
+  const moves = legalMoves(state);
+  const scored = moves.map((move, i) => {
+    const after = applyLegalMove(state, move);
+    let quick = evaluate(after, side) + jitter(seed + state.turnIndex, i) * 6;
+    if (move.captureId) quick += 12 * aggression;
+    return { move, after, quick };
+  }).sort((a, b) => b.quick - a.quick).slice(0, moveLimit);
+
+  const outcomes: Outcome[] = [];
+  for (const { move, after } of scored) {
+    if (after.phase === 'over') {
+      outcomes.push({ state: after, move, skill: null, card: null, quick: evaluate(after, side) });
+      continue;
+    }
+    // End-turn baseline plus the best few skill/card continuations.
+    const continuations: { state: GameState; skill: SkillAction | null; card: CardAction | null; score: number }[] = [
+      { state: applyEndTurn(after), skill: null, card: null, score: 0 },
+    ];
+    for (const skill of legalSkills(after)) {
+      const s2 = applyLegalSkill(after, skill);
+      continuations.push({ state: s2, skill, card: null, score: evaluate(s2, side) });
+    }
+    for (const card of legalCards(after)) {
+      const s2 = applyLegalCard(after, card);
+      continuations.push({ state: s2, skill: null, card, score: evaluate(s2, side) });
+    }
+    continuations.sort((a, b) => b.score - a.score);
+    for (const c of continuations.slice(0, 3)) {
+      outcomes.push({ state: c.state, move, skill: c.skill, card: c.card, quick: evaluate(c.state, side) });
+    }
   }
-  return { state: applyEndTurn(current), move: bestMove, skill: null };
+  return outcomes.sort((a, b) => b.quick - a.quick);
+}
+
+/** Opponent's best reply value (from the opponent's perspective). */
+function opponentBest(state: GameState, seed: number): number {
+  if (state.phase === 'over') return evaluate(state, state.turn);
+  const opp = state.turn;
+  const outcomes = turnOutcomes(state, opp, 6, seed + 17, 1);
+  if (outcomes.length === 0) return evaluate(state, opp);
+  return Math.max(...outcomes.slice(0, 10).map((o) => evaluate(o.state, opp)));
+}
+
+/**
+ * Play one full side turn. `aggression` kept for backward compatibility;
+ * pass a profile for difficulty-aware play.
+ */
+export function aiTakeTurn(
+  state: GameState, seed: number = 1, aggression: number = 1, profile?: AiProfile,
+): AiTurn {
+  const started = Date.now();
+  const side = state.turn;
+  const prof: AiProfile = profile ?? { depth: 2, blunder: 0, aggression, timeLimitMs: 800 };
+  // Search on a log-stripped copy; chosen events are re-applied to the real state.
+  const searchRoot: GameState = { ...state, log: [] };
+  const outcomes = turnOutcomes(searchRoot, side, prof.width ?? (prof.depth >= 2 ? 10 : 14), seed, prof.aggression);
+  if (outcomes.length === 0) {
+    return { state: applyEndTurn(state), move: null, skill: null, card: null, elapsedMs: Date.now() - started };
+  }
+  const ranked = outcomes.map((o) => {
+    let score = o.quick;
+    if (prof.depth >= 2 && o.state.phase !== 'over' && Date.now() - started < prof.timeLimitMs) {
+      score = -opponentBest(o.state, seed) + o.quick * 0.15;
+    }
+    return { outcome: o, score };
+  }).sort((a, b) => b.score - a.score);
+
+  let pick = ranked[0];
+  // Deterministic blunders for lower difficulties: sometimes take a worse line.
+  if (prof.blunder > 0 && ranked.length > 3 && jitter(seed * 31 + state.turnIndex, 7) < prof.blunder) {
+    const idx = 2 + Math.floor(jitter(seed * 57 + state.turnIndex, 11) * Math.min(4, ranked.length - 2));
+    pick = ranked[idx];
+  }
+  const { move, skill, card } = pick.outcome;
+  // Re-apply the chosen line to the real state so the event log is intact.
+  let real = applyLegalMove(state, move);
+  if (real.phase !== 'over') {
+    if (skill) real = applyLegalSkill(real, skill);
+    else if (card) real = applyLegalCard(real, card);
+    else real = applyEndTurn(real);
+  }
+  return { state: real, move, skill, card, elapsedMs: Date.now() - started };
 }

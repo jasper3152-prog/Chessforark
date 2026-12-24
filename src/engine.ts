@@ -42,14 +42,32 @@ export interface GameState {
   winner: Side | null;
   endReason: string | null;
   pendingTide: { x: number; y: number; side: Side } | null;
-  stats: { trapped: number; captures: number; skills: number };
+  stats: { trapped: number; captures: number; skills: number; cards: number };
   log: GameEvent[];
+  cardsEnabled: boolean;
+  seed: number;
+  hand: string[];
+  ireneDefeated: boolean;
+  summons: number;
 }
 
 export type GameEvent =
   | { kind: 'move'; pieceId: string; toX: number; toY: number; promoteTo?: PieceType; extraToX?: number; extraToY?: number }
   | { kind: 'skill'; pieceId: string; targetPieceId?: string; targetX?: number; targetY?: number }
+  | { kind: 'card'; cardId: string; targetPieceId?: string; targetX?: number; targetY?: number }
   | { kind: 'endTurn' };
+
+export interface SetupPiece { side: Side; type: PieceType; x: number; y: number; shield?: boolean; hasMoved?: boolean; cooldown?: number; marked?: boolean; trait?: TraitId; trapped?: boolean; }
+export interface SetupSpec {
+  pieces?: SetupPiece[];
+  remove?: { side: Side; type: PieceType; x?: number; y?: number }[];
+  terrainRows?: string[]; // 8 rows of 8 chars: L=light S=sea .=normal
+  terrainCells?: { x: number; y: number; terrain: Terrain }[];
+  resources?: Partial<Record<Side, number>>;
+  turn?: Side;
+  round?: number;
+}
+export interface GameOptions { cards?: boolean; seed?: number; setup?: SetupSpec; }
 
 export interface Move {
   pieceId: string;
@@ -77,6 +95,15 @@ export interface SkillAction {
 
 export const RULES_VERSION = '0.2.0';
 export const RESOURCE_CAP = 5;
+export const MAX_ROUNDS = 36;
+export const SUMMON_PAWN_CAP = 10;
+/** Data-driven balance knobs (rollback = edit here). */
+export const BALANCE = {
+  hostileEntryResource: 1,
+  ireneDefeatResourceLoss: 2,
+  tideInterval: 3,
+  beginnerTideInterval: 4,
+};
 
 export const PIECE_NAMES: Record<Side, Record<PieceType, string>> = {
   tribunal: { pawn: '守夜人', knight: '巡海騎士', bishop: '審判官', rook: '燈塔守衛', queen: '艾麗妮', king: '大審判官' },
@@ -86,10 +113,10 @@ export const PIECE_NAMES: Record<Side, Record<PieceType, string>> = {
 export const SKILL_DEFS: Record<Side, Record<PieceType, { name: string; cost: number; cooldown: number; desc: string }>> = {
   tribunal: {
     pawn: { name: '結陣', cost: 1, cooldown: 2, desc: '解除一名相鄰友軍的受困' },
-    knight: { name: '提燈躍擊', cost: 1, cooldown: 2, desc: '把相鄰一格地板推向燈光' },
+    knight: { name: '提燈躍擊', cost: 1, cooldown: 3, desc: '把相鄰一格地板推向燈光' },
     bishop: { name: '標記判決', cost: 1, cooldown: 3, desc: '標記斜線上一名敵人，被吃時額外得燈火、受困加倍' },
-    rook: { name: '照亮航道', cost: 1, cooldown: 2, desc: '把直線相鄰一格地板推向燈光' },
-    queen: { name: '細劍與手炮', cost: 3, cooldown: 4, desc: '擊退相鄰敵人一格，或與相鄰友軍交換位置' },
+    rook: { name: '照亮航道', cost: 1, cooldown: 3, desc: '把直線相鄰一格地板推向燈光' },
+    queen: { name: '細劍與手炮', cost: 2, cooldown: 3, desc: '擊退相鄰敵人一格，或與相鄰友軍交換位置' },
     king: { name: '審判結界', cost: 2, cooldown: 3, desc: '解除一名友軍受困，並把其腳下地板推向燈光' },
   },
   seaborn: {
@@ -98,7 +125,7 @@ export const SKILL_DEFS: Record<Side, Record<PieceType, { name: string; cost: nu
     bishop: { name: '深海牽引', cost: 1, cooldown: 3, desc: '把斜線上一名棋子往海水方向拉一格' },
     rook: { name: '潮汐衝擊', cost: 1, cooldown: 2, desc: '震退相鄰敵人一格' },
     queen: { name: '漲潮產卵', cost: 3, cooldown: 4, desc: '擴張相鄰一格海水，或在相鄰海水空格召喚幼體' },
-    king: { name: '潮汐護盾', cost: 2, cooldown: 4, desc: '恢復核心護盾' },
+    king: { name: '潮汐護盾', cost: 2, cooldown: 5, desc: '恢復核心護盾' },
   },
 };
 
@@ -108,6 +135,33 @@ export const TRAIT_NAMES: Record<TraitId, string> = {
   keen: '敏銳（吃子額外得 1 資源）',
   guardian: '守護（相鄰友軍第一次受困被抵消）',
 };
+
+export const CARD_DEFS: { id: string; name: string; desc: string }[] = [
+  { id: 'lantern-oil', name: '燈油補給', desc: '獲得 2 資源' },
+  { id: 'bright-verdict', name: '明光判令', desc: '把一格地板推向我方領地' },
+  { id: 'rescue-order', name: '救援令', desc: '解除一名友軍受困' },
+  { id: 'holy-shield', name: '聖盾護核', desc: '恢復我方核心護盾' },
+  { id: 'ebb-order', name: '退潮令', desc: '把一名敵人往其本陣推一格' },
+  { id: 'mark-order', name: '標記令', desc: '標記一名敵人' },
+  { id: 'reinforcement', name: '增援令', desc: '在我方領地空格召喚一名兵（上限 10）' },
+  { id: 'cooldown-reset', name: '冷卻重置', desc: '我方全體技能冷卻歸零' },
+  { id: 'steal-resource', name: '奪燈竊潮', desc: '從對手奪取 1 資源' },
+  { id: 'bind-verdict', name: '束縛判令', desc: '使一名敵人下回合受困' },
+  { id: 'swap-order', name: '移形換位', desc: '一名友軍與我方核心交換位置' },
+  { id: 'tide-reroute', name: '潮汐改道', desc: '把一格與左右相鄰格推向我方領地' },
+];
+export interface CardAction { cardId: string; cardName: string; targetPieceId: string | null; targetX: number | null; targetY: number | null; label: string; }
+export function drawHand(seed: number, turnIndex: number): string[] {
+  const ids = CARD_DEFS.map((c) => c.id);
+  const hand: string[] = [];
+  let h = (seed * 2654435761 + (turnIndex + 1) * 40503) >>> 0;
+  while (hand.length < 3) {
+    h = (h * 1664525 + 1013904223) >>> 0;
+    const id = ids[h % ids.length];
+    if (!hand.includes(id)) hand.push(id);
+  }
+  return hand;
+}
 
 const TRAIT_CYCLE: TraitId[] = ['brave', 'swift', 'keen', 'guardian'];
 const BACK_RANK: PieceType[] = ['rook', 'knight', 'bishop', 'queen', 'king', 'bishop', 'knight', 'rook'];
@@ -136,7 +190,7 @@ function makePiece(side: Side, type: PieceType, x: number, y: number, index: num
   };
 }
 
-export function createGame(difficulty: Difficulty = 'normal'): GameState {
+export function createGame(difficulty: Difficulty = 'normal', options: GameOptions = {}): GameState {
   const terrain: Terrain[][] = [];
   for (let y = 0; y < 8; y++) {
     const row: Terrain[] = [];
@@ -167,26 +221,70 @@ export function createGame(difficulty: Difficulty = 'normal'): GameState {
   } else if (difficulty === 'normal') {
     remove((p) => p.side === 'seaborn' && p.type === 'knight' && p.x === 6);
   }
+  const setup = options.setup;
+  let finalPieces = pieces;
+  if (setup?.pieces) {
+    finalPieces = setup.pieces.map((sp, i) => {
+      const piece = makePiece(sp.side, sp.type, sp.x, sp.y, 500 + i);
+      piece.hasMoved = sp.hasMoved ?? true;
+      if (sp.shield !== undefined) piece.shield = sp.shield;
+      if (sp.cooldown) piece.cooldown = sp.cooldown;
+      if (sp.marked) piece.marked = true;
+      if (sp.trait) piece.trait = sp.trait;
+      if (sp.trapped) piece.trappedUntil = sp.side === (setup?.turn ?? 'tribunal') ? (setup?.turn === 'seaborn' ? 1 : 0) : (setup?.turn === 'seaborn' ? 2 : 1);
+      return piece;
+    });
+  }
+  if (setup?.remove) {
+    for (const r of setup.remove) {
+      const p = finalPieces.find((q) => q.alive && q.side === r.side && q.type === r.type &&
+        (r.x === undefined || q.x === r.x) && (r.y === undefined || q.y === r.y));
+      if (p) p.alive = false;
+    }
+  }
+  if (setup?.terrainRows) {
+    setup.terrainRows.forEach((row, y) => {
+      [...row].forEach((ch, x) => { terrain[y][x] = ch === 'L' ? 'light' : ch === 'S' ? 'sea' : 'normal'; });
+    });
+  }
+  if (setup?.terrainCells) for (const c of setup.terrainCells) terrain[c.y][c.x] = c.terrain;
   return {
     version: RULES_VERSION,
     difficulty,
-    turn: 'tribunal',
+    turn: setup?.turn ?? 'tribunal',
     phase: 'move',
-    round: 1,
-    turnIndex: 0,
-    pieces,
+    round: setup?.round ?? 1,
+    turnIndex: (setup?.turn === 'seaborn' ? 1 : 0),
+    pieces: finalPieces,
     terrain,
-    resources: { tribunal: 3, seaborn: difficulty === 'challenge' ? 3 : difficulty === 'beginner' ? 1 : 2 },
+    resources: {
+      tribunal: setup?.resources?.tribunal ?? 3,
+      seaborn: setup?.resources?.seaborn ?? (difficulty === 'challenge' ? 3 : difficulty === 'beginner' ? 1 : 2),
+    },
     winner: null,
     endReason: null,
     pendingTide: null,
-    stats: { trapped: 0, captures: 0, skills: 0 },
+    stats: { trapped: 0, captures: 0, skills: 0, cards: 0 },
     log: [],
+    cardsEnabled: !!options.cards,
+    seed: options.seed ?? 20261225,
+    hand: options.cards ? drawHand(options.seed ?? 20261225, setup?.turn === 'seaborn' ? 1 : 0) : [],
+    ireneDefeated: false,
+    summons: 0,
   };
 }
 
 export function cloneState(state: GameState): GameState {
-  return (typeof structuredClone === 'function' ? structuredClone(state) : JSON.parse(JSON.stringify(state))) as GameState;
+  return {
+    ...state,
+    pieces: state.pieces.map((p) => ({ ...p })),
+    terrain: state.terrain.map((row) => [...row]),
+    resources: { ...state.resources },
+    pendingTide: state.pendingTide ? { ...state.pendingTide } : null,
+    stats: { ...state.stats },
+    log: [...state.log],
+    hand: [...state.hand],
+  };
 }
 export function pieceAt(state: GameState, x: number, y: number): Piece | null {
   return state.pieces.find((p) => p.alive && p.x === x && p.y === y) || null;
@@ -398,6 +496,11 @@ function executeMove(state: GameState, move: Move, event: Extract<GameEvent, { k
 
   if (target) {
     target.alive = false;
+    if (target.side === 'tribunal' && target.type === 'queen') {
+      // 艾麗妮被擊敗：不立即敗北，但失去其技能並損失燈火。
+      next.ireneDefeated = true;
+      next.resources.tribunal = Math.max(0, next.resources.tribunal - BALANCE.ireneDefeatResourceLoss);
+    }
     next.stats.captures += 1;
     gainResource(next, piece.side, 1);
     if (target.marked) gainResource(next, piece.side, 1);
@@ -439,6 +542,10 @@ function executeMove(state: GameState, move: Move, event: Extract<GameEvent, { k
   if (move.extraToX !== null && move.extraToY !== null) {
     piece.x = move.extraToX;
     piece.y = move.extraToY;
+  }
+  // Invading hostile terrain pays 1 resource: risk/reward so traps happen naturally.
+  if (next.terrain[piece.y][piece.x] === hostileTerrain(piece.side)) {
+    gainResource(next, piece.side, BALANCE.hostileEntryResource);
   }
   maybeTrap(next, piece, false);
 
@@ -560,7 +667,9 @@ export function legalSkills(state: GameState): SkillAction[] {
       for (const [dx, dy] of KING_DELTAS) {
         const x = piece.x + dx; const y = piece.y + dy;
         if (!inBoard(x, y)) continue;
-        if (!pieceAt(state, x, y) && state.terrain[y][x] === 'sea') add(null, x, y, '潮母漲潮產卵於 ' + x + ',' + y);
+        if (!pieceAt(state, x, y) && state.terrain[y][x] === 'sea' &&
+          state.pieces.filter((p) => p.alive && p.side === 'seaborn' && p.type === 'pawn').length < SUMMON_PAWN_CAP)
+          add(null, x, y, '潮母漲潮產卵於 ' + x + ',' + y);
         else if (state.terrain[y][x] !== 'sea') add(null, x, y, '潮母漲潮擴張 ' + x + ',' + y);
       }
     } else if (side === 'seaborn' && piece.type === 'king') {
@@ -627,13 +736,16 @@ function executeSkill(state: GameState, action: SkillAction, event: Extract<Game
     piece.x = action.targetX;
     piece.y = action.targetY as number;
     piece.hasMoved = true;
+    shiftTerrain(next, piece.x, piece.y, 'seaborn');
     maybeTrap(next, piece, false);
   } else if (piece.side === 'seaborn' && piece.type === 'bishop' && target) {
     target.y -= 1;
     target.hasMoved = true;
+    shiftTerrain(next, target.x, target.y, 'seaborn');
     maybeTrap(next, target, false);
   } else if (piece.side === 'seaborn' && piece.type === 'rook' && target) {
     pushPiece(next, target, Math.sign(target.x - piece.x), Math.sign(target.y - piece.y));
+    shiftTerrain(next, target.x, target.y, 'seaborn');
   } else if (piece.side === 'seaborn' && piece.type === 'queen' && action.targetX !== null) {
     const x = action.targetX; const y = action.targetY as number;
     if (!pieceAt(next, x, y) && next.terrain[y][x] === 'sea') {
@@ -641,6 +753,7 @@ function executeSkill(state: GameState, action: SkillAction, event: Extract<Game
       const spawn = makePiece('seaborn', 'pawn', x, y, 100 + count);
       spawn.hasMoved = true;
       next.pieces.push(spawn);
+      next.summons += 1;
     } else {
       shiftTerrain(next, x, y, 'seaborn');
     }
@@ -651,8 +764,143 @@ function executeSkill(state: GameState, action: SkillAction, event: Extract<Game
   return endTurnInternal(next);
 }
 
+
+// ---- Judgment cards (判令卡模式, opt-in; standard mode unaffected) ----
+export const CARD_COST = 2;
+export function legalCards(state: GameState): CardAction[] {
+  if (!state.cardsEnabled || state.phase !== 'skill' || state.winner) return [];
+  const side = state.turn;
+  if (state.resources[side] < CARD_COST) return [];
+  const own = ownTerrain(side);
+  const actions: CardAction[] = [];
+  for (const cardId of state.hand) {
+    const def = CARD_DEFS.find((c) => c.id === cardId);
+    if (!def) continue;
+    const add = (targetPieceId: string | null, targetX: number | null, targetY: number | null, label: string): void => {
+      actions.push({ cardId, cardName: def.name, targetPieceId, targetX, targetY, label: def.name + '：' + label });
+    };
+    if (cardId === 'lantern-oil') add(null, null, null, '獲得 2 資源');
+    else if (cardId === 'cooldown-reset') add(null, null, null, '全體冷卻歸零');
+    else if (cardId === 'steal-resource') { if (state.resources[otherSide(side)] > 0) add(null, null, null, '奪取 1 資源'); }
+    else if (cardId === 'holy-shield') {
+      const king = state.pieces.find((q) => q.alive && q.side === side && q.type === 'king');
+      if (king && !king.shield) add(null, null, null, '恢復核心護盾');
+    } else if (cardId === 'bright-verdict' || cardId === 'tide-reroute') {
+      for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
+        if (state.terrain[y][x] === own) continue;
+        const frontier = KING_DELTAS.some(([dx, dy]) => inBoard(x + dx, y + dy) && state.terrain[y + dy][x + dx] === own);
+        if (frontier) add(null, x, y, '推向領地 ' + x + ',' + y);
+      }
+    } else if (cardId === 'reinforcement') {
+      const pawns = state.pieces.filter((q) => q.alive && q.side === side && q.type === 'pawn').length;
+      if (pawns < SUMMON_PAWN_CAP) {
+        for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
+          const nearAlly = state.pieces.some((q) => q.alive && q.side === side && Math.abs(q.x - x) <= 1 && Math.abs(q.y - y) <= 1);
+          if (state.terrain[y][x] === own && !pieceAt(state, x, y) && nearAlly) add(null, x, y, '召喚於 ' + x + ',' + y);
+        }
+      }
+    } else if (cardId === 'rescue-order') {
+      for (const ally of state.pieces) {
+        if (ally.alive && ally.side === side && willBeTrapped(state, ally)) add(ally.id, null, null, '救援 ' + PIECE_NAMES[side][ally.type]);
+      }
+    } else if (cardId === 'swap-order') {
+      const king = state.pieces.find((q) => q.alive && q.side === side && q.type === 'king');
+      if (king) for (const ally of state.pieces) {
+        if (ally.alive && ally.side === side && ally.id !== king.id) add(ally.id, null, null, PIECE_NAMES[side][ally.type] + ' 與核心交換');
+      }
+    } else if (cardId === 'mark-order' || cardId === 'bind-verdict' || cardId === 'ebb-order') {
+      for (const enemy of state.pieces) {
+        if (!enemy.alive || enemy.side === side) continue;
+        if (cardId === 'mark-order' && enemy.marked) continue;
+        if (cardId === 'bind-verdict' && (enemy.type === 'king' || willBeTrapped(state, enemy) ||
+          state.terrain[enemy.y][enemy.x] !== hostileTerrain(enemy.side))) continue;
+        if (cardId === 'ebb-order') {
+          const dy = side === 'tribunal' ? -1 : 1;
+          if (!inBoard(enemy.x, enemy.y + dy) || pieceAt(state, enemy.x, enemy.y + dy)) continue;
+        }
+        add(enemy.id, null, null, PIECE_NAMES[otherSide(side)][enemy.type]);
+      }
+    }
+  }
+  return actions;
+}
+
+export function applyCard(state: GameState, event: Extract<GameEvent, { kind: 'card' }>): GameState {
+  if (state.phase !== 'skill') throw new IllegalActionError('現在不是技能階段');
+  const action = legalCards(state).find((a) => a.cardId === event.cardId &&
+    (a.targetPieceId || null) === (event.targetPieceId ?? null) &&
+    (a.targetX ?? null) === (event.targetX ?? null) &&
+    (a.targetY ?? null) === (event.targetY ?? null));
+  if (!action) throw new IllegalActionError('非法判令卡：' + event.cardId);
+  return executeCard(state, action, event);
+}
+
+export function applyLegalCard(state: GameState, action: CardAction): GameState {
+  return executeCard(state, action, {
+    kind: 'card', cardId: action.cardId,
+    targetPieceId: action.targetPieceId || undefined,
+    targetX: action.targetX ?? undefined, targetY: action.targetY ?? undefined,
+  });
+}
+
+function executeCard(state: GameState, action: CardAction, event: Extract<GameEvent, { kind: 'card' }>): GameState {
+  const next = cloneState(state);
+  const side = next.turn;
+  const target = action.targetPieceId ? getPiece(next, action.targetPieceId) : null;
+  next.stats.cards += 1;
+  next.resources[side] -= CARD_COST;
+  next.hand = [];
+  if (action.cardId === 'lantern-oil') gainResource(next, side, 2);
+  else if (action.cardId === 'cooldown-reset') {
+    for (const q of next.pieces) if (q.side === side) q.cooldown = 0;
+  } else if (action.cardId === 'steal-resource') {
+    next.resources[otherSide(side)] = Math.max(0, next.resources[otherSide(side)] - 1);
+    gainResource(next, side, 1);
+  } else if (action.cardId === 'holy-shield') {
+    const king = next.pieces.find((q) => q.alive && q.side === side && q.type === 'king');
+    if (king) king.shield = true;
+  } else if (action.cardId === 'bright-verdict' && action.targetX !== null) {
+    shiftTerrain(next, action.targetX, action.targetY as number, side);
+  } else if (action.cardId === 'tide-reroute' && action.targetX !== null) {
+    for (const dx of [-1, 0, 1]) shiftTerrain(next, action.targetX + dx, action.targetY as number, side);
+  } else if (action.cardId === 'reinforcement' && action.targetX !== null) {
+    const count = next.pieces.filter((q) => q.id.startsWith(side + '-pawn-')).length + 1;
+    const spawn = makePiece(side, 'pawn', action.targetX, action.targetY as number, 200 + count);
+    spawn.hasMoved = true;
+    next.pieces.push(spawn);
+    next.summons += 1;
+  } else if (action.cardId === 'rescue-order' && target) target.trappedUntil = -1;
+  else if (action.cardId === 'mark-order' && target) target.marked = true;
+  else if (action.cardId === 'bind-verdict' && target) {
+    target.trappedUntil = side === target.side ? next.turnIndex : next.turnIndex + 1;
+    next.stats.trapped += 1;
+  } else if (action.cardId === 'ebb-order' && target) {
+    pushPiece(next, target, 0, side === 'tribunal' ? -1 : 1);
+  } else if (action.cardId === 'swap-order' && target) {
+    const king = next.pieces.find((q) => q.alive && q.side === side && q.type === 'king') as Piece;
+    const tx = target.x; const ty = target.y;
+    target.x = king.x; target.y = king.y;
+    king.x = tx; king.y = ty;
+    king.hasMoved = true; target.hasMoved = true;
+    maybeTrap(next, king, false);
+    maybeTrap(next, target, false);
+  }
+  next.log.push(event);
+  return endTurnInternal(next);
+}
+
+/** Drag-game adjudication score for a side (material + territory + resources). */
+export function adjudicationScore(state: GameState, side: Side): number {
+  const values: Record<PieceType, number> = { pawn: 1, knight: 3, bishop: 3, rook: 5, queen: 9, king: 0 };
+  let material = 0;
+  for (const q of state.pieces) if (q.alive) material += (q.side === side ? 1 : -1) * values[q.type];
+  const counts = terrainCounts(state);
+  const territory = side === 'tribunal' ? counts.light - counts.sea : counts.sea - counts.light;
+  return material + territory * 0.5 + (state.resources[side] - state.resources[otherSide(side)]) * 0.25;
+}
+
 function tideInterval(state: GameState): number {
-  return state.difficulty === 'beginner' ? 6 : 4;
+  return state.difficulty === 'beginner' ? BALANCE.beginnerTideInterval : BALANCE.tideInterval;
 }
 
 function chooseTideCell(state: GameState, side: Side): { x: number; y: number; side: Side } | null {
@@ -684,6 +932,14 @@ function endTurnInternal(state: GameState): GameState {
       next.pendingTide = null;
     }
     next.round += 1;
+    if (next.round > MAX_ROUNDS && !next.winner) {
+      const score = adjudicationScore(next, 'tribunal');
+      next.winner = score > 0 ? 'tribunal' : score < 0 ? 'seaborn' : null;
+      next.endReason = '拖局裁定（領地＋子力）';
+      next.phase = 'over';
+      next.hand = [];
+      return next;
+    }
     if (next.round % tideInterval(next) === 0) {
       // Tide and lantern-light advance alternately so both territories press.
       const side: Side = (next.round / tideInterval(next)) % 2 === 0 ? 'tribunal' : 'seaborn';
@@ -703,6 +959,7 @@ function endTurnInternal(state: GameState): GameState {
       }
     }
   }
+  if (next.cardsEnabled) next.hand = drawHand(next.seed, next.turnIndex);
   // If the whole side is trapped, free one piece so the game cannot stall.
   const alive = next.pieces.filter((p) => p.alive && p.side === next.turn);
   if (alive.length > 0 && alive.every((p) => isTrapped(next, p))) {
@@ -725,12 +982,13 @@ export function applyEndTurn(state: GameState): GameState {
 export function applyEvent(state: GameState, event: GameEvent): GameState {
   if (event.kind === 'move') return applyMove(state, event);
   if (event.kind === 'skill') return applySkill(state, event);
+  if (event.kind === 'card') return applyCard(state, event);
   return applyEndTurn(state);
 }
 
 /** Event sourcing: rebuild a game from its initial options + event list. */
-export function replay(difficulty: Difficulty, events: GameEvent[]): GameState {
-  let state = createGame(difficulty);
+export function replay(difficulty: Difficulty, events: GameEvent[], options: GameOptions = {}): GameState {
+  let state = createGame(difficulty, options);
   for (const event of events) state = applyEvent(state, event);
   return state;
 }

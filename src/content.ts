@@ -1,0 +1,162 @@
+// Single-player content, achievements and lines. Data-driven; all text original.
+import type { Difficulty, GameOptions, GameState, SetupPiece, Side } from './engine.ts';
+import { terrainCounts, willBeTrapped } from './engine.ts';
+
+const P = (side: Side, type: SetupPiece['type'], x: number, y: number, extra: Partial<SetupPiece> = {}): SetupPiece =>
+  ({ side, type, x, y, ...extra });
+const TK = P('tribunal', 'king', 4, 7);
+const SK = (shield = true) => P('seaborn', 'king', 4, 0, { shield });
+
+export type PuzzleGoal = 'win' | 'breakShield' | 'captureQueen' | 'promote' | 'rescue' | 'territory';
+export interface Puzzle {
+  id: string; title: string; brief: string; goal: PuzzleGoal; goalLabel: string;
+  maxRounds: number; difficulty: Difficulty; options: GameOptions;
+}
+
+export const PUZZLES: Puzzle[] = [
+  { id: 'p01', title: '細劍破心', brief: '艾麗妮斜線直取無盾核心。', goal: 'win', goalLabel: '1 回合內擊破核心', maxRounds: 1, difficulty: 'beginner',
+    options: { setup: { pieces: [TK, P('tribunal', 'queen', 3, 1), SK(false), P('seaborn', 'pawn', 0, 1)] } } },
+  { id: 'p02', title: '騎士躍海', brief: '巡海騎士跳過海水，一擊破心。', goal: 'win', goalLabel: '1 回合內擊破核心', maxRounds: 1, difficulty: 'beginner',
+    options: { setup: { pieces: [TK, P('tribunal', 'knight', 2, 2), P('seaborn', 'king', 4, 1, { shield: false })] } } },
+  { id: 'p03', title: '守夜人升變', brief: '守夜人斜吃核心並升變。', goal: 'win', goalLabel: '1 回合內擊破核心', maxRounds: 1, difficulty: 'beginner',
+    options: { setup: { pieces: [TK, P('tribunal', 'pawn', 3, 1), SK(false)] } } },
+  { id: 'p04', title: '燈塔破盾', brief: '燈塔守衛直線轟擊，先碎潮汐護盾。', goal: 'breakShield', goalLabel: '1 回合內擊碎核心護盾', maxRounds: 1, difficulty: 'beginner',
+    options: { setup: { pieces: [P('tribunal', 'king', 0, 7), P('tribunal', 'rook', 4, 3), SK(true)] } } },
+  { id: 'p05', title: '標記潮母', brief: '審判官斜線獵殺潮母。', goal: 'captureQueen', goalLabel: '1 回合內擊敗潮母', maxRounds: 1, difficulty: 'normal',
+    options: { setup: { pieces: [TK, P('tribunal', 'bishop', 2, 4), SK(true), P('seaborn', 'queen', 5, 1)] } } },
+  { id: 'p06', title: '手炮退潮', brief: '先移動，再用艾麗妮手炮把獵手推入燈光使其受困，接著破心。', goal: 'win', goalLabel: '3 回合內擊破核心', maxRounds: 3, difficulty: 'normal',
+    options: { setup: { pieces: [TK, P('tribunal', 'queen', 3, 2), P('tribunal', 'pawn', 4, 6), SK(false), P('seaborn', 'knight', 3, 1)],
+      terrainCells: [{ x: 3, y: 0, terrain: 'light' }] } } },
+  { id: 'p07', title: '結陣救援', brief: '艾麗妮困在海水裡。移動守夜人後以結陣救援她。', goal: 'rescue', goalLabel: '1 回合內解除艾麗妮受困', maxRounds: 1, difficulty: 'normal',
+    options: { setup: { pieces: [TK, P('tribunal', 'queen', 4, 3, { trapped: true }), P('tribunal', 'pawn', 3, 4), SK(true)],
+      terrainCells: [{ x: 4, y: 3, terrain: 'sea' }], resources: { tribunal: 3 } } } },
+  { id: 'p08', title: '航道點燈', brief: '用照亮航道與提燈躍擊把燈光推過中線。', goal: 'territory', goalLabel: '2 回合內燈光達 18 格', maxRounds: 2, difficulty: 'normal',
+    options: { setup: { pieces: [TK, P('tribunal', 'rook', 3, 4), P('tribunal', 'knight', 5, 4), SK(true)],
+      resources: { tribunal: 5 } } } },
+  { id: 'p09', title: '升變抉擇', brief: '守夜人抵達底線，選擇升變形態。', goal: 'promote', goalLabel: '1 回合內完成升變', maxRounds: 1, difficulty: 'beginner',
+    options: { setup: { pieces: [TK, P('tribunal', 'pawn', 2, 1), P('seaborn', 'king', 6, 0, { shield: true })] } } },
+  { id: 'p10', title: '滿潮前夜', brief: '殘局決戰：破盾、避開獵手、擊破深海之心。', goal: 'win', goalLabel: '4 回合內擊破核心', maxRounds: 4, difficulty: 'hard',
+    options: { setup: { pieces: [P('tribunal', 'king', 4, 7), P('tribunal', 'queen', 2, 3), P('tribunal', 'rook', 4, 4), P('tribunal', 'pawn', 3, 5),
+      SK(true), P('seaborn', 'queen', 6, 1), P('seaborn', 'knight', 5, 3), P('seaborn', 'pawn', 4, 2)],
+      resources: { tribunal: 4, seaborn: 2 } } } },
+];
+
+export function puzzleComplete(puzzle: Puzzle, state: GameState): boolean {
+  const seaKing = state.pieces.find((p) => p.side === 'seaborn' && p.type === 'king');
+  switch (puzzle.goal) {
+    case 'win': return state.winner === 'tribunal';
+    case 'breakShield': return !!seaKing && seaKing.alive && !seaKing.shield;
+    case 'captureQueen': return !state.pieces.some((p) => p.alive && p.side === 'seaborn' && p.type === 'queen');
+    case 'promote': return state.pieces.some((p) => p.alive && p.side === 'tribunal' && p.y === 0 && p.type !== 'pawn' && p.type !== 'king');
+    case 'rescue': {
+      const queen = state.pieces.find((p) => p.side === 'tribunal' && p.type === 'queen');
+      return !!queen && queen.alive && !willBeTrapped(state, queen) && state.stats.skills > 0;
+    }
+    case 'territory': return terrainCounts(state).light >= 18;
+  }
+}
+
+export interface CampaignStage {
+  id: string; title: string; brief: string; difficulty: Difficulty; options: GameOptions;
+}
+export const CAMPAIGN: CampaignStage[] = [
+  { id: 'c1', title: '鹽風海岸', brief: '海嗣初現，守住燈光。', difficulty: 'beginner', options: {} },
+  { id: 'c2', title: '退潮礁岩', brief: '礁岩逼近航道。', difficulty: 'beginner', options: { setup: { resources: { seaborn: 2 } } } },
+  { id: 'c3', title: '溺亡祭壇', brief: '祭司牽引著海水。', difficulty: 'normal', options: {} },
+  { id: 'c4', title: '獵手之夜', brief: '獵手成群，提燈而行。', difficulty: 'normal', options: { setup: { resources: { seaborn: 3 } } } },
+  { id: 'c5', title: '漲潮判令', brief: '判令卡模式開啟。', difficulty: 'normal', options: { cards: true, seed: 501 } },
+  { id: 'c6', title: '深海迴廊', brief: '海水已漫過中線。', difficulty: 'hard',
+    options: { setup: { terrainCells: [{ x: 3, y: 3, terrain: 'sea' }, { x: 4, y: 3, terrain: 'sea' }, { x: 3, y: 4, terrain: 'sea' }, { x: 4, y: 4, terrain: 'sea' }] } } },
+  { id: 'c7', title: '潮母產卵場', brief: '阻止幼體淹沒海岸。', difficulty: 'hard', options: { cards: true, seed: 701 } },
+  { id: 'c8', title: '滿潮決戰', brief: '擊破深海之心，退回深海。', difficulty: 'challenge', options: { cards: true, seed: 801 } },
+];
+
+export const TUTORIAL = {
+  id: 'tutorial',
+  title: '審判庭入門',
+  options: {
+    setup: {
+      pieces: [TK, P('tribunal', 'queen', 3, 5), P('tribunal', 'pawn', 4, 5), P('tribunal', 'knight', 2, 5),
+        SK(true), P('seaborn', 'pawn', 4, 2), P('seaborn', 'knight', 5, 2)],
+      terrainCells: [{ x: 4, y: 3, terrain: 'sea' }, { x: 3, y: 3, terrain: 'sea' }],
+      resources: { tribunal: 4, seaborn: 1 },
+    },
+  } as GameOptions,
+  difficulty: 'beginner' as Difficulty,
+  steps: [
+    { title: '移動', text: '點選一顆審判庭棋子，再點亮起的格子移動。海水是敵對地板，踏入會受困一回合，但能獲得 1 燈火。', check: 'move' },
+    { title: '技能', text: '移動後，任一友軍可以放一次技能（消耗燈火＋冷卻），或結束回合。試著放一次技能。', check: 'skill' },
+    { title: '領地與潮汐', text: '吃子、技能與潮汐會一格一格推進領地，推進前會預告。結束回合，觀察海嗣行動。', check: 'endTurn' },
+    { title: '擊破核心', text: '核心有護盾擋第一次攻擊。自由對弈，擊破深海之心獲勝。', check: 'win' },
+  ],
+};
+
+/** Deterministic daily challenge from a YYYY-MM-DD date string. */
+export function dailyChallenge(date: string): { date: string; puzzleId: string; difficulty: Difficulty } {
+  let h = 0;
+  for (const ch of date) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  const puzzle = PUZZLES[h % PUZZLES.length];
+  const difficulties: Difficulty[] = ['beginner', 'normal', 'normal', 'hard'];
+  return { date, puzzleId: puzzle.id, difficulty: difficulties[h % difficulties.length] };
+}
+
+export interface AchievementDef { id: string; name: string; desc: string; }
+export const ACHIEVEMENTS: AchievementDef[] = [
+  { id: 'first-win', name: '初次判決', desc: '贏得第一場對局' },
+  { id: 'ten-wins', name: '海岸守望', desc: '累計贏得 10 場' },
+  { id: 'online-win', name: '決鬥判令', desc: '贏得一場連線對局' },
+  { id: 'puzzle-1', name: '殘局入門', desc: '完成一個殘局挑戰' },
+  { id: 'puzzle-all', name: '殘局大師', desc: '完成全部 10 個殘局' },
+  { id: 'campaign-1', name: '遠征啟程', desc: '通過潮汐遠征第 1 關' },
+  { id: 'campaign-clear', name: '滿潮退散', desc: '通過潮汐遠征全部 8 關' },
+  { id: 'daily-1', name: '每日守夜', desc: '完成一次每日挑戰' },
+  { id: 'cards-win', name: '判令執行', desc: '在判令卡模式獲勝' },
+  { id: 'trap-master', name: '燈光陷阱', desc: '單場使敵人受困 3 次以上並獲勝' },
+  { id: 'skill-master', name: '提燈連招', desc: '單場使用技能 8 次以上並獲勝' },
+  { id: 'irene-survives', name: '提燈不熄', desc: '艾麗妮存活並獲勝' },
+  { id: 'comeback', name: '絕境判決', desc: '艾麗妮被擊敗後仍獲勝' },
+  { id: 'speed-win', name: '迅捷審判', desc: '15 回合內獲勝' },
+  { id: 'rating-1400', name: '審判庭菁英', desc: '連線排名分達 1400' },
+];
+
+export interface AchievementStats {
+  wins: number; onlineWins: number; puzzlesDone: number; campaignDone: number;
+  dailyDone: number; cardsWin: boolean; trappedInWin: number; skillsInWin: number;
+  ireneAliveWin: boolean; comebackWin: boolean; speedWin: boolean; rating: number;
+}
+export function evaluateAchievements(s: AchievementStats): string[] {
+  const out: string[] = [];
+  if (s.wins >= 1) out.push('first-win');
+  if (s.wins >= 10) out.push('ten-wins');
+  if (s.onlineWins >= 1) out.push('online-win');
+  if (s.puzzlesDone >= 1) out.push('puzzle-1');
+  if (s.puzzlesDone >= PUZZLES.length) out.push('puzzle-all');
+  if (s.campaignDone >= 1) out.push('campaign-1');
+  if (s.campaignDone >= CAMPAIGN.length) out.push('campaign-clear');
+  if (s.dailyDone >= 1) out.push('daily-1');
+  if (s.cardsWin) out.push('cards-win');
+  if (s.trappedInWin >= 3) out.push('trap-master');
+  if (s.skillsInWin >= 8) out.push('skill-master');
+  if (s.ireneAliveWin) out.push('irene-survives');
+  if (s.comebackWin) out.push('comeback');
+  if (s.speedWin) out.push('speed-win');
+  if (s.rating >= 1400) out.push('rating-1400');
+  return out;
+}
+
+/** Original restrained lines for key moments (not official quotes). */
+export const LINES: Record<string, string[]> = {
+  start: ['提燈已點上，Doctor。守住海岸線。', '海潮在漲。判決，從第一步開始。'],
+  capture: ['判決執行。', '又退回去一格。'],
+  trapped: ['海水纏住了腳步……下一回合再戰。', '受困不是退縮的理由。'],
+  skill: ['燈火所至，皆為審判庭的領地。'],
+  ireneDown: ['我還站得起來……提燈交給你們了，繼續前進。'],
+  threat: ['警告，Doctor。核心正在被盯上。'],
+  win: ['滿潮已退。海岸線，守住了。'],
+  lose: ['這次是海潮贏了。下一次，我們會更堅定。'],
+  card: ['判令已下。'],
+};
+export function pickLine(trigger: string, seed: number): string {
+  const lines = LINES[trigger] || LINES.start;
+  return lines[Math.abs(seed) % lines.length];
+}

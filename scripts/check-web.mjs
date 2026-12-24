@@ -15,6 +15,9 @@ class El {
     this.textContent = '';
     this.title = '';
     this.value = 'normal';
+    this.dataset = {};
+    this.checked = true;
+    this.hidden = false;
     this.listeners = {};
     const classes = new Set();
     this.classList = {
@@ -30,7 +33,7 @@ class El {
 }
 
 const byId = {};
-for (const id of ['board', 'status', 'skills', 'log', 'difficulty', 'restart']) {
+for (const id of ['board', 'status', 'skills', 'log', 'difficulty', 'restart', 'cards', 'choices', 'line', 'captured', 'flip', 'undo', 'cards-toggle', 'set-hints', 'set-lines', 'set-anim']) {
   byId[id] = new El('div');
 }
 const sandbox = {
@@ -38,7 +41,7 @@ const sandbox = {
     getElementById: (id) => byId[id] || null,
     createElement: (tag) => new El(tag),
   },
-  window: { setTimeout: (fn) => { fn(); return 0; } },
+  window: { setTimeout: (fn) => { fn(); return 0; }, setInterval: () => 0, clearInterval: () => {}, location: { protocol: 'file:', search: '' } },
   console,
 };
 vm.createContext(sandbox);
