@@ -1,0 +1,20 @@
+# Example deployment on a free cloud VM (ARM or x86).
+# Copy .env.example to .env and fill in Google OAuth values if binding is wanted.
+services:
+  chessforark:
+    build: .
+    container_name: chessforark
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: "3000"
+      DB_PATH: /app/data/chessforark.db
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-}
+    volumes:
+      - chessforark-data:/app/data
+
+volumes:
+  chessforark-data:
