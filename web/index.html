@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>審判庭棋局：滿潮判令</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 12px; background: #10181c; color: #e8e2d4; }
+  h1 { font-size: 20px; margin: 4px 0; }
+  #status, #log { margin: 8px 0; line-height: 1.5; }
+  #board { display: grid; grid-template-columns: repeat(8, 1fr); width: min(92vw, 560px); aspect-ratio: 1; border: 3px solid #8a6d3b; }
+  .cell { position: relative; border: 1px solid rgba(0,0,0,.25); padding: 0; cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  .terrain-normal { background: #d9c9a3; } .terrain-normal.dark { background: #b7a37c; }
+  .terrain-light { background: #f2d98c; } .terrain-light.dark { background: #e3c46a; }
+  .terrain-sea { background: #2e6f73; } .terrain-sea.dark { background: #24595e; }
+  .cell.legal { box-shadow: inset 0 0 0 4px rgba(46,160,67,.85); }
+  .cell.capture { box-shadow: inset 0 0 0 4px rgba(200,40,40,.9); }
+  .cell.selected { box-shadow: inset 0 0 0 4px #fff; }
+  .piece { font-size: clamp(18px, 6vw, 34px); font-weight: 700; line-height: 1; }
+  .piece.tribunal { color: #5b3a12; text-shadow: 0 0 3px #fff8; }
+  .piece.seaborn { color: #d7f3f0; text-shadow: 0 0 3px #000a; }
+  .cell small { font-size: 11px; color: #7a1020; font-weight: 700; }
+  #skills { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; max-width: 720px; }
+  button { font: inherit; }
+  #skills button, .controls button, .controls select { padding: 6px 10px; }
+</style>
+</head>
+<body>
+<h1>審判庭棋局：滿潮判令</h1>
+<div class="controls">
+  <label>難度
+    <select id="difficulty">
+      <option value="beginner">入門（海嗣讓獵手＋幼體）</option>
+      <option value="normal" selected>普通（海嗣讓獵手）</option>
+      <option value="hard">困難（雙方完整）</option>
+      <option value="challenge">挑戰（海嗣多潮力）</option>
+    </select>
+  </label>
+  <button id="restart">重開</button>
+</div>
+<div id="status"></div>
+<div id="board"></div>
+<div id="skills"></div>
+<div id="log"></div>
+<p>規則：先移動一顆棋子，再由任一友軍放一次技能（或結束回合）。審判庭踏入海水、海嗣踏入燈光會受困一回合。擊破對方核心獲勝；核心有護盾擋第一次攻擊。</p>
+<script src="./bundle.js"></script>
+</body>
+</html>

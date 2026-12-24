@@ -1,0 +1,17 @@
+{
+  "description": "《審判庭棋局：滿潮判令》— deterministic tactics engine, AI simulator, minimal web frontend",
+  "engines": {
+    "node": ">=22.6"
+  },
+  "name": "chessforark",
+  "private": true,
+  "scripts": {
+    "build:web": "node scripts/build-web.mjs",
+    "check": "npm test && npm run build:web && node scripts/check-web.mjs && node src/simulate.ts 20 hard",
+    "simulate": "node src/simulate.ts",
+    "test": "node --test test/engine.test.ts",
+    "check:web": "node scripts/check-web.mjs"
+  },
+  "type": "module",
+  "version": "0.2.0"
+}
