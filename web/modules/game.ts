@@ -259,6 +259,7 @@ function submit(event: GameEvent): void {
     if (state.ireneDefeated) say('ireneDown');
     seqEnqueue(prevState, [event], 'local');
     render();
+    maybeAutoEndTurn();
     maybeAi();
     return;
   }
@@ -330,6 +331,7 @@ function adoptGame(game: {
   // 連線對手步/觀戰共用演出管線；silent（重連/載入/加入）不重播歷史。
   seqFromAdopt(prevState, prevGameId, state, game.id, !!opts.silent);
   render();
+  maybeAutoEndTurn();
 }
 function setPending(on: boolean): void {
   pendingSubmit = on;

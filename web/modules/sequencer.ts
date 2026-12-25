@@ -205,6 +205,7 @@ let seqQueue: SeqPlan[] = [];
 let seqPlaying = false;
 let seqGen = 0;
 let seqSpeed = 1;
+let seqHoldBoost = false; // Phase 3 長按/Space 按住：演出再 2x，鬆開恢復
 let seqTimer: unknown = null;
 let seqMaskIds = new Set<string>();
 let seqSuppressBoardFx = false;
@@ -220,6 +221,7 @@ function seqTelemetry(mode: string, plan?: SeqPlan, record = false): void {
   if (!host) return;
   host.dataset.seqMode = mode;
   host.dataset.seqSpeed = String(seqSpeed);
+  host.dataset.seqBoost = seqHoldBoost ? '2' : '1';
   host.dataset.seqQueue = String(seqQueue.length + (seqPlaying ? 1 : 0));
   host.dataset.seqSteps = String(seqStepsPlayed);
   host.dataset.seqSkipped = String(seqStepsSkipped);
@@ -249,8 +251,8 @@ function seqShowControls(show: boolean): void {
   if (controls) controls.hidden = !show;
   const speed = document.getElementById('seq-speed');
   if (speed) {
-    speed.textContent = '演出 ×' + seqSpeed;
-    speed.setAttribute('aria-label', '演出速度，目前 ' + seqSpeed + ' 倍，點擊切換');
+    speed.textContent = '演出 ×' + seqEffectiveSpeed();
+    speed.setAttribute('aria-label', '演出速度，目前 ' + seqEffectiveSpeed() + ' 倍，點擊切換');
   }
 }
 function seqToggleSpeed(): void {
@@ -258,6 +260,14 @@ function seqToggleSpeed(): void {
   seqShowControls(seqPlaying || seqQueue.length > 0);
   seqTelemetry(seqPlaying ? 'playing' : 'idle');
 }
+/** Phase 3 快轉：長按畫面或按住 Space 時演出速度再乘 2（下一相位起生效）。 */
+function seqSetHoldBoost(on: boolean): void {
+  if (seqHoldBoost === on) return;
+  seqHoldBoost = on;
+  seqShowControls(seqPlaying || seqQueue.length > 0);
+  seqTelemetry(seqPlaying ? 'playing' : 'idle');
+}
+function seqEffectiveSpeed(): number { return seqSpeed * (seqHoldBoost ? 2 : 1); }
 function seqClearStage(): void {
   const host = seqHost();
   if (host) host.innerHTML = '';
@@ -268,6 +278,7 @@ function seqClearStage(): void {
   if (wrap) wrap.classList.remove('seq-shake-sm', 'seq-shake-lg');
 }
 function seqSkip(): void {
+  seqHoldBoost = false;
   if (!seqPlaying && !seqQueue.length) return;
   seqGen++;
   if (seqTimer) { clearTimeout(seqTimer as never); seqTimer = null; }
@@ -280,6 +291,7 @@ function seqSkip(): void {
 }
 /** 模式切換/悔棋/回放倒退/載入存檔：取消演出且不重播歷史。 */
 function seqCancelAll(): void {
+  seqHoldBoost = false;
   seqGen++;
   if (seqTimer) { clearTimeout(seqTimer as never); seqTimer = null; }
   seqQueue = [];
@@ -554,7 +566,7 @@ function seqPump(): void {
     }
     if (phaseIdx >= plan.phases.length) { finish(); return; }
     const phase = plan.phases[phaseIdx++];
-    const ms = Math.max(1, Math.round(phase.ms / seqSpeed));
+    const ms = Math.max(1, Math.round(phase.ms / seqEffectiveSpeed()));
     // 音效對齊相位起點：起手/滑行（effect 段同 glide）/命中/波紋；hitstop 靜默頓幀。
     playSeqCue(plan, phase.name === 'effect' ? 'glide' : phase.name);
     if (phase.name === 'anticipation') {

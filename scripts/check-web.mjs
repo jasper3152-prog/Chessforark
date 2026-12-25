@@ -86,7 +86,7 @@ class El {
 const indexHtml = readFileSync(join(root, 'web/index.html'), 'utf8');
 // Stage A structure: logic in web/modules/*.ts + thin web/app.ts entry,
 // styles in web/styles*.css. Assertions scan the same total source as before.
-const appTs = ['state', 'timeline', 'sequencer', 'synth', 'audio', 'online', 'board', 'game', 'backend', 'shell', 'figures', 'preview', 'tactical-hud', 'hud', 'growth']
+const appTs = ['state', 'timeline', 'sequencer', 'synth', 'audio', 'online', 'board', 'game', 'backend', 'shell', 'figures', 'preview', 'tactical-hud', 'hud', 'growth', 'controls']
   .map((m) => readFileSync(join(root, 'web/modules/' + m + '.ts'), 'utf8')).join('\n')
   + '\n' + readFileSync(join(root, 'web/app.ts'), 'utf8')
   + '\n' + readFileSync(join(root, 'src/preview.ts'), 'utf8');
@@ -119,7 +119,8 @@ for (const id of ['board', 'status', 'skills', 'log', 'difficulty', 'restart', '
   'set-voice', 'set-subtitle', 'set-master-vol', 'set-voice-vol', 'set-sfx-vol', 'set-music', 'set-music-vol',
   'set-view25', 'set-ambience', 'set-reduced', 'ambience', 'selected-art', 'fx-canvas', 'fx-screen', 'set-fx-level',
   'online-lobby', 'online-status', 'online-matchbar', 'room-copy', 'room-reconnect',
-  'seq-overlay', 'seq-controls', 'seq-skip', 'seq-speed', 'tactical-hud', 'tactical-preview']) {
+  'seq-overlay', 'seq-controls', 'seq-skip', 'seq-speed', 'tactical-hud', 'tactical-preview',
+  'thumb-bar', 'thumb-confirm', 'thumb-end', 'thumb-skill', 'thumb-card', 'shortcut-hints', 'set-auto-end', 'set-auto-end2']) {
   if (!byId[id]) throw new Error('index.html missing required id: ' + id);
 }
 const navBtns = ['home', 'files', 'chapter', 'daily', 'game', 'settings'].map((view) => {
@@ -134,6 +135,8 @@ const emoteBtns = ['提燈', '判決', '好棋', '守住'].map((emote) => {
   return btn;
 });
 const bodyEl = new El('body');
+const docListeners = {};
+const winListeners = {};
 const documentElementEl = new El('html');
 const storage = new Map();
 const sandbox = {
@@ -145,11 +148,13 @@ const sandbox = {
     body: bodyEl,
     documentElement: documentElementEl,
     hidden: false,
+    addEventListener: (type, fn) => { (docListeners[type] ||= []).push(fn); },
   },
   Event: class { constructor(type) { this.type = type; } },
   setTimeout: () => 0,
   clearTimeout: () => {},
   window: {
+    addEventListener: (type, fn) => { (winListeners[type] ||= []).push(fn); },
     setTimeout: (fn) => { fn(); return 0; },
     setInterval: () => 0,
     clearInterval: () => {},
@@ -693,4 +698,100 @@ for (const needle of ['.settle-growth', '.settle-wallet', '.settle-count', 'sett
   if (!pageSource.includes(needle)) throw new Error('growth loop CSS missing: ' + needle);
 }
 console.log('growth ok: settlement feedback/count-up/missions/achievements + shop preview + same-mode restart verified');
+
+// ---------- Phase 3 操作流加速：拖曳/快捷鍵/快轉/自動結束/拇指列 ----------
+byId.restart.click(); // clean offline game for control-flow checks
+const docKey = (key, opts = {}) => {
+  let prevented = false;
+  for (const fn of docListeners.keydown || []) {
+    fn({ key, target: bodyEl, preventDefault: () => { prevented = true; }, ...opts });
+  }
+  return prevented;
+};
+const docKeyUp = (key) => {
+  for (const fn of docListeners.keyup || []) fn({ key, target: bodyEl, preventDefault: () => {} });
+};
+const cellAtXY = (x, y) => board.children.find((c) => c.dataset.x === String(x) && c.dataset.y === String(y));
+const pointer = (type, cell, clientX, clientY) => {
+  board.dispatchEvent({ type, target: cell, pointerId: 7, isPrimary: true, button: 0,
+    clientX, clientY, preventDefault: () => {}, stopPropagation: () => {} });
+};
+board.getBoundingClientRect = () => ({ left: 0, top: 0, width: 640, height: 640 });
+if (byId['set-auto-end'].checked !== false || byId['set-auto-end2'].checked !== false) {
+  throw new Error('auto-end-turn must default off');
+}
+if (byId['thumb-confirm'].disabled !== true || byId['thumb-end'].disabled !== true) {
+  throw new Error('thumb bar should start disabled in move phase');
+}
+// Drag to an illegal square: ghost follows, piece bounces back, selection kept.
+pointer('pointerdown', cellAtXY(4, 6), 360, 520);
+pointer('pointermove', cellAtXY(4, 6), 40, 40);
+if (!walk(bodyEl).some((n) => hasClass(n, 'drag-ghost'))) throw new Error('drag ghost should follow pointer');
+if (!cellAtXY(0, 0).classList.contains('drag-over-illegal')) throw new Error('illegal drag-over highlight missing');
+pointer('pointerup', cellAtXY(0, 0), 40, 40);
+if (walk(bodyEl).some((n) => hasClass(n, 'drag-ghost'))) throw new Error('drag ghost should be removed after bounce-back');
+if (!board.children.find((c) => c.classList.contains('selected'))) throw new Error('bounce-back should keep selection');
+if (!byId.log.textContent.includes('彈回')) throw new Error('bounce-back message missing');
+// Drag pawn e2 -> e4: drop arms ghost preview (setting on), click suppressed.
+pointer('pointerdown', cellAtXY(4, 6), 360, 520);
+pointer('pointermove', cellAtXY(4, 6), 360, 360);
+if (!cellAtXY(4, 4).classList.contains('drag-over')) throw new Error('legal drag-over highlight missing');
+pointer('pointerup', cellAtXY(4, 4), 360, 360);
+if (byId['tactical-preview'].dataset.pvKind !== 'move') throw new Error('drag drop should arm ghost preview');
+if (byId.log.textContent.includes('可由任一友軍放一次技能')) throw new Error('drag drop must not execute before confirm');
+board.dispatchEvent({ type: 'click', target: cellAtXY(4, 4), preventDefault: () => {}, stopPropagation: () => {} });
+if (byId.log.textContent.includes('可由任一友軍放一次技能')) throw new Error('post-drag click must be suppressed once');
+if (byId['thumb-confirm'].disabled !== false) throw new Error('thumb confirm should enable when ghost armed');
+if (byId['thumb-bar'].dataset.state !== 'confirm') throw new Error('thumb bar state should be confirm');
+// Thumb confirm executes; thumb end enables in skill phase.
+byId['thumb-confirm'].click();
+if (!byId.log.textContent.includes('可由任一友軍放一次技能')) throw new Error('thumb confirm should execute the move');
+if (byId['thumb-end'].disabled !== false) throw new Error('thumb end should enable in skill phase');
+if (byId['thumb-skill'].disabled !== false) throw new Error('thumb skill should enable with legal skills');
+const hotkeyCards = byId.skills.children.filter((b) => b.dataset && b.dataset.hotkey);
+if (!hotkeyCards.length || hotkeyCards.length > 4) throw new Error('skill hotkey chips missing/over 4');
+// 1 preselects a skill; Esc cancels preview; Space ends turn, AI responds.
+docKey('1');
+if (byId['tactical-preview'].dataset.pvKind !== 'skill') throw new Error('hotkey 1 should preselect a skill');
+docKey('Escape');
+if (byId['tactical-preview'].dataset.pvKind !== 'idle') throw new Error('Esc should cancel skill preview');
+docKey(' ');
+if (!byId.log.textContent.includes('海嗣')) throw new Error('Space should end turn and AI responds');
+if (!byId.status.textContent.includes('你的回合')) throw new Error('turn should return after Space end');
+// F flips board order twice; Z undoes back to the opening.
+docKey('f');
+if (board.children[0].dataset.x !== '7') throw new Error('F should flip the board');
+docKey('f');
+if (board.children[0].dataset.x !== '0') throw new Error('F again should flip back');
+docKey('z');
+if (!cellAtXY(4, 6).children.some((n) => hasClass(n, 'piece'))) throw new Error('Z undo should restore opening pawn');
+if (!byId.status.textContent.includes('移動')) throw new Error('Z undo should return to move phase');
+// Right-click cancels selection.
+cellAtXY(4, 6).click();
+if (!board.children.find((c) => c.classList.contains('selected'))) throw new Error('select before contextmenu failed');
+board.dispatchEvent({ type: 'contextmenu', target: cellAtXY(4, 6), preventDefault: () => {} });
+if (board.children.find((c) => c.classList.contains('selected'))) throw new Error('contextmenu should cancel selection');
+// Auto-end on but skills available: must NOT auto-end the skill phase.
+byId['set-auto-end'].checked = true;
+byId['set-auto-end'].dispatchEvent({ type: 'change' });
+cellAtXY(4, 6).click();
+cellAtXY(4, 4).click();
+cellAtXY(4, 4).click();
+if (!byId.status.textContent.includes('技能')) throw new Error('auto-end must not fire while skills are available');
+byId['set-auto-end'].checked = false;
+byId['set-auto-end'].dispatchEvent({ type: 'change' });
+docKey(' '); // end turn cleanly
+// Fast-forward structure: hold boost wiring + telemetry + long-press timing.
+for (const needle of ['ctlOnPointerDown', 'ctlOnPointerMove', 'ctlOnPointerUp', 'ctlPreselect',
+  'maybeAutoEndTurn', 'renderThumbBar', 'ctlCyclePreselect', 'seqSetHoldBoost', 'seqEffectiveSpeed',
+  'seqHoldBoost', 'autoEndTurn', 'set-auto-end', 'thumb-confirm', 'drag-ghost', 'contextmenu']) {
+  if (!appTs.includes(needle)) throw new Error('phase3 controls structure missing: ' + needle);
+}
+for (const needle of ['#thumb-bar', '.drag-ghost', '.drag-source', '.cell.drag-over', '.shortcut-hints',
+  '.hotkey-chip', 'touch-action:none', 'min-height:48px', 'orientation:portrait']) {
+  if (!pageSource.includes(needle)) throw new Error('phase3 controls CSS missing: ' + needle);
+}
+if (!indexHtml.includes('id="shortcut-hints"') || !indexHtml.includes('Space 確認')) throw new Error('shortcut hints missing');
+console.log('controls ok: drag-drop + ghost confirm + shortcuts + thumb bar + auto-end guard verified');
+
 console.log('status:', byId.status.textContent);

@@ -564,7 +564,7 @@ el('undo')?.addEventListener('click', async () => {
     } catch (err) { message = '悔棋失敗：' + (err as Error).message; render(); }
   }
 });
-for (const [id, key] of [['set-hints', 'hints'], ['set-lines', 'lines'], ['set-anim', 'anim'], ['set-ghost', 'ghostConfirm'], ['set-ghost2', 'ghostConfirm']] as const) {
+for (const [id, key] of [['set-hints', 'hints'], ['set-lines', 'lines'], ['set-anim', 'anim'], ['set-ghost', 'ghostConfirm'], ['set-ghost2', 'ghostConfirm'], ['set-auto-end', 'autoEndTurn'], ['set-auto-end2', 'autoEndTurn']] as const) {
   el(id)?.addEventListener('change', () => {
     const input = el(id) as HTMLInputElement;
     settings = { ...settings, [key]: input.checked };

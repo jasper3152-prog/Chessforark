@@ -184,6 +184,7 @@
                 <span><i class="swatch sw-pv-trap"></i>困／免＝受困或免疫抵消</span>
                 <span><i class="swatch sw-pv-threat"></i>驚嘆號＝反吃威脅</span>
               </div>
+              <p class="shortcut-hints" id="shortcut-hints" aria-label="快捷鍵提示">拖曳棋子落子 · Space 確認／結束回合 · Z 悔棋 · F 翻轉 · 1–4 預選技能／判令卡 · Esc／右鍵取消 · 演出中長按或按住 Space 快轉 ×2</p>
               <p class="muted" id="board-help">先移動一顆棋子，再由任一友軍放一次技能或判令卡（或結束回合）。踏入敵對地板受困一回合，但獲得 1 資源。擊破對方核心獲勝；核心有護盾擋第一次攻擊。48 回合未分勝負依領地＋子力裁定。鍵盤：方向鍵移動焦點，Enter 或空白鍵選取／移動。陣營形狀：審判庭＝切角方座＋白名牌，海嗣＝波浪圓座＋虛線名牌，不只靠顏色分辨。</p>
             </div>
           </div>
@@ -229,6 +230,7 @@
               <label class="toggle"><input type="checkbox" id="set-anim" checked> 動畫</label>
               <label class="toggle"><input type="checkbox" id="set-sound"> 音效</label>
               <label class="toggle"><input type="checkbox" id="set-ghost" checked> 幽靈預覽確認</label>
+              <label class="toggle"><input type="checkbox" id="set-auto-end"> 無可用技能時自動結束回合</label>
             </div>
           </section>
           <section class="panel" id="online-panel" hidden aria-label="雲端與連線">
@@ -296,6 +298,12 @@
           </section>
         </aside>
       </div>
+      <div id="thumb-bar" role="group" aria-label="底部拇指操作列">
+        <button type="button" id="thumb-confirm" class="btn-primary" disabled>確認移動</button>
+        <button type="button" id="thumb-skill" disabled>技能</button>
+        <button type="button" id="thumb-card" disabled>判令卡</button>
+        <button type="button" id="thumb-end" disabled>結束回合</button>
+      </div>
     </section>
 
     <!-- ================= SETTINGS ================= -->
@@ -342,6 +350,8 @@
             <label class="toggle"><input type="checkbox" id="set-hints2" checked> 顯示</label></div>
           <div class="setting-row"><span class="s-label">幽靈預覽確認（落子前先預覽後果，老手可關閉一鍵直落）<span class="s-en">Ghost Move Preview</span></span>
             <label class="toggle"><input type="checkbox" id="set-ghost2" checked> 開啟</label></div>
+          <div class="setting-row"><span class="s-label">無可用技能時自動結束回合（省去多點一次）<span class="s-en">Auto End Turn</span></span>
+            <label class="toggle"><input type="checkbox" id="set-auto-end2"> 開啟</label></div>
           <div class="setting-row"><span class="s-label">台詞字幕列<span class="s-en">Dialogue Line</span></span>
             <label class="toggle"><input type="checkbox" id="set-lines2" checked> 顯示</label></div>
         </div>

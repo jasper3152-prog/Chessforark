@@ -221,6 +221,7 @@ function applySettingsUI(): void {
   setChecked('set-lines', settings.lines); setChecked('set-lines2', settings.lines);
   setChecked('set-anim', settings.anim); setChecked('set-anim2', settings.anim);
   setChecked('set-ghost', settings.ghostConfirm !== false); setChecked('set-ghost2', settings.ghostConfirm !== false);
+  setChecked('set-auto-end', settings.autoEndTurn === true); setChecked('set-auto-end2', settings.autoEndTurn === true);
   setChecked('set-voice', settings.voice);
   setChecked('set-subtitle', settings.subtitle);
   setChecked('set-music', settings.music);

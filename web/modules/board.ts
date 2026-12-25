@@ -238,6 +238,7 @@ function render(): void {
   const declineBtn = el('draw-decline') as HTMLButtonElement | null;
   if (declineBtn) declineBtn.hidden = !(mode === 'online' && drawOfferBy && drawOfferBy !== myUserId);
   renderSettlement();
+  renderThumbBar();
   applyPreviewOverlay(activeTacticalPreview());
   renderPreviewPanel(activeTacticalPreview());
   renderOnlineLobby();
@@ -506,7 +507,10 @@ function renderSkills(): void {
     emptyHint(skillsEl, '目前沒有可用技能（' + resourceLabel(mySide) + '不足、全體冷卻中或受困）。可以直接結束回合。');
   }
   let lastPieceId = '';
+  let skillIdx = 0;
   for (const skill of skills) {
+    const hotkey = skillIdx < 4 ? skillIdx + 1 : 0;
+    skillIdx++;
     const piece = getPiece(state, skill.pieceId);
     if (skill.pieceId !== lastPieceId) {
       lastPieceId = skill.pieceId;
@@ -523,6 +527,14 @@ function renderSkills(): void {
     name.className = 'skill-name';
     name.textContent = displayLabel(skill.label);
     btn.appendChild(name);
+    if (hotkey) {
+      const chip = document.createElement('span');
+      chip.className = 'hotkey-chip';
+      chip.textContent = String(hotkey);
+      chip.setAttribute('aria-hidden', 'true');
+      btn.appendChild(chip);
+      btn.dataset.hotkey = String(hotkey);
+    }
     const meta = document.createElement('span');
     meta.className = 'skill-meta';
     meta.textContent = '成本 ' + resourceLabel(mySide) + ' ' + skill.cost + ' · 冷卻 ' + skill.cooldown + ' 回合';
@@ -611,7 +623,10 @@ function renderCards(): void {
     return;
   }
   let lastCardId = '';
+  let cardIdx = legalSkills(state).length;
   for (const card of cards) {
+    const hotkey = cardIdx < 4 ? cardIdx + 1 : 0;
+    cardIdx++;
     if (card.cardId !== lastCardId) {
       lastCardId = card.cardId;
       const def = CARD_DEFS.find((d) => d.id === card.cardId);
@@ -635,6 +650,14 @@ function renderCards(): void {
     const short = card.label.startsWith(card.cardName + '：')
       ? card.label.slice(card.cardName.length + 1) : card.label;
     btn.textContent = displayLabel(short);
+    if (hotkey) {
+      const chip = document.createElement('span');
+      chip.className = 'hotkey-chip';
+      chip.textContent = String(hotkey);
+      chip.setAttribute('aria-hidden', 'true');
+      btn.appendChild(chip);
+      btn.dataset.hotkey = String(hotkey);
+    }
     const pvSum = pvCardSummary(card);
     if (pvSum) {
       const sum = document.createElement('span');
