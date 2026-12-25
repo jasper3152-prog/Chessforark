@@ -454,6 +454,8 @@ const SEQ_AUDIO_CUES: SeqAudioCueRule[] = [
   { phase: 'settle', priority: 70, when: (p) => p.tags.includes('trapped') &&
       p.audioCues.some((c) => c.phase === 'impact' && c.sound !== 'trapped-sea' && c.sound !== 'trapped-light'),
     sound: (p) => p.trappedSide === 'seaborn' ? 'trapped-light' : 'trapped-sea' },
+  { phase: 'settle', priority: 60, when: (p) => p.tags.includes('trapped'),
+    sound: () => 'chain' }, // 受困鎖鏈收緊餘韻（impact 已播受困主聲時）
   { phase: 'settle', priority: 50, when: (p) => p.tags.includes('rescue') ||
       p.tags.includes('immune') || p.tags.includes('shield-restore'), sound: () => 'rescue' },
   { phase: 'settle', priority: 40, when: (p) => p.tags.includes('territory') && p.kind !== 'tide',

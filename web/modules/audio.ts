@@ -1,9 +1,10 @@
 // web/modules/audio.ts — concatenation unit of the web bundle (see scripts/build-web.mjs).
 // Modules share one scope in bundle order; this file is not loaded directly
 // (ES modules would fail under file:// CORS), bundle.js is the artifact.
-// Audio Engine 階段C（與 synth.ts 分工）：本檔管「何時出聲」——動態 BGM
-// 三階段＋主畫面/結算氛圍、sequencer cue 對齊觸發、語音＋voice ducking、
-// 背景氛圍畫布；合成配方/混音/音檔探測在 synth.ts。
+// Audio Engine 階段C+Phase5（與 synth.ts 分工）：本檔管「何時出聲」——動態 BGM
+// 三階段＋主畫面/結算氛圍、web/bgm 真實音檔自動優先、切換分頁自動靜音/恢復、
+// sequencer cue 對齊觸發、語音＋voice ducking、背景氛圍畫布；
+// 合成配方/混音/sfx 音檔探測在 synth.ts。
 
 // ---------- sequencer cue 對齊：起手(anticipation)/滑行(glide)/命中(impact)/波紋(settle) ----------
 // 每個 plan 只觸發一次（audioFired 去重）；skip/cancel 不補播；特效關閉走
@@ -53,10 +54,178 @@ function bgmStageFor(view: string, round: number, lateRound: number, over: boole
 let bgmStageDesired = 'home';
 let bgmStageApplied = '';
 interface BgmNodes {
-  layers: Record<string, any>; seaFilter: any; timer: unknown; step: number;
+  layers: Record<string, any>; seaFilter: any; fadeGain: any; timer: unknown; step: number;
   stop: () => void;
 }
 let bgmNodes: BgmNodes | null = null;
+
+// ---------- Phase5 真實 BGM 音檔自動優先：web/bgm/<stage>.mp3|ogg ----------
+// stage 鍵同 BGM_STAGES（home/scout/battle/fulltide/settlement-win/-lose）。
+// 有檔：HTMLAudio 循環播放（file:// 可運作），音量 = 主×音樂×0.55×duck×淡化，
+// 與程序化 BGM 同一套設定與 voice ducking；缺檔/探測失敗回落程序化分層 BGM。
+// 探測背景進行、不阻塞、不報錯（比照 web/sfx 探測）；探測中先播程序化，
+// 探到檔案再切換。自動播放被擋（NotAllowedError）不標記缺檔，改播程序化，
+// 下次使用者開音樂/回前景再試。
+interface BgmFileState { state: 'probing' | 'ready' | 'none'; src: string; el: any }
+const bgmFileCache: Record<string, BgmFileState> = {};
+let bgmFileStage = ''; // 目前以音檔播放的 stage（'' = 程序化 BGM）
+let bgmFileBlockedStage = ''; // 自動播放被擋的 stage，避免反覆嘗試
+let bgmFileFade = 1; // 切換分頁淡化係數 0..1
+let bgmFileFadeTimer: unknown = null;
+let bgmHidden = false; // 切換分頁自動靜音中（只影響聲音，不影響遊戲狀態）
+
+function bgmFileVolume(): number {
+  const duck = duckCount > 0 ? DUCK_FACTOR : 1;
+  return Math.max(0, Math.min(1,
+    ((settings.masterVol ?? 80) / 100) * (settings.musicVol / 100) * 0.55 * duck * bgmFileFade));
+}
+/** 音量/ducking 變更時同步真實 BGM 音檔（synth.ts applyMixerVolumes/duckBgm 呼叫）。 */
+function syncBgmFileVolume(): void {
+  try {
+    const entry = bgmFileCache[bgmFileStage];
+    if (entry && entry.el) entry.el.volume = bgmFileVolume();
+  } catch { /* audio is optional */ }
+}
+function probeBgmFile(stage: string): void {
+  if (bgmFileCache[stage] || !BGM_STAGES[stage]) return;
+  if (typeof Audio === 'undefined') {
+    bgmFileCache[stage] = { state: 'none', src: '', el: null };
+    return;
+  }
+  const entry: BgmFileState = { state: 'probing', src: '', el: null };
+  bgmFileCache[stage] = entry;
+  const candidates = ['bgm/' + stage + '.mp3', 'bgm/' + stage + '.ogg'];
+  let idx = 0;
+  const attempt = (): void => {
+    if (idx >= candidates.length) { entry.state = 'none'; entry.el = null; return; }
+    try {
+      const elx = new Audio();
+      entry.el = elx;
+      elx.preload = 'metadata';
+      let settled = false;
+      const timer = window.setTimeout(() => { if (!settled) { settled = true; idx++; attempt(); } }, 4000);
+      elx.addEventListener('loadedmetadata', () => {
+        if (settled) return;
+        settled = true; clearTimeout(timer);
+        entry.state = 'ready'; entry.src = candidates[idx];
+        if (settings.music && !bgmHidden && stage === bgmStageDesired) updateBgmStage();
+      });
+      elx.addEventListener('error', () => {
+        if (settled) return;
+        settled = true; clearTimeout(timer); idx++; attempt();
+      });
+      elx.src = candidates[idx];
+    } catch { entry.state = 'none'; entry.el = null; }
+  };
+  attempt();
+}
+function probeAllBgm(): void {
+  Object.keys(BGM_STAGES).forEach((stage, i) => {
+    window.setTimeout(() => probeBgmFile(stage), i * 60);
+  });
+}
+function stopBgmFile(): void {
+  if (bgmFileFadeTimer) { clearInterval(bgmFileFadeTimer as never); bgmFileFadeTimer = null; }
+  bgmFileFade = 1;
+  for (const stage of Object.keys(bgmFileCache)) {
+    const entry = bgmFileCache[stage];
+    if (entry && entry.el) { try { entry.el.pause(); } catch { /* noop */ } }
+  }
+  bgmFileStage = '';
+}
+function playBgmFile(stage: string): boolean {
+  const entry = bgmFileCache[stage];
+  if (!entry || entry.state !== 'ready' || !entry.el) return false;
+  try {
+    for (const other of Object.keys(bgmFileCache)) {
+      if (other !== stage && bgmFileCache[other].el) {
+        try { bgmFileCache[other].el.pause(); } catch { /* noop */ }
+      }
+    }
+    bgmFileStage = stage;
+    entry.el.loop = true;
+    syncBgmFileVolume();
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.dataset.bgmSource = 'file:' + stage;
+    }
+    // 程序化分層靜音待命（切回無檔 stage 時 updateBgmStage 重新 ramp）。
+    if (bgmNodes && audioCtx) {
+      const t = audioCtx.currentTime;
+      for (const key of Object.keys(bgmNodes.layers)) {
+        bgmNodes.layers[key].gain.setTargetAtTime(0.0001, t, 0.4);
+      }
+      bgmStageApplied = '';
+    }
+    const played = entry.el.play();
+    if (played && typeof played.catch === 'function') {
+      played.catch((err: any) => {
+        if (bgmFileStage !== stage) return;
+        bgmFileStage = '';
+        if (err && err.name === 'NotAllowedError') bgmFileBlockedStage = stage;
+        else entry.state = 'none';
+        if (settings.music && !bgmHidden) startProceduralBgm();
+      });
+    }
+    return true;
+  } catch { return false; }
+}
+function fadeBgmFileTo(target: number, ms: number, pauseAtEnd: boolean): void {
+  try {
+    if (bgmFileFadeTimer) clearInterval(bgmFileFadeTimer as never);
+    const from = bgmFileFade;
+    const steps = Math.max(1, Math.round(ms / 40));
+    let i = 0;
+    bgmFileFadeTimer = window.setInterval(() => {
+      i++;
+      bgmFileFade = from + (target - from) * Math.min(1, i / steps);
+      syncBgmFileVolume();
+      if (i >= steps) {
+        if (bgmFileFadeTimer) clearInterval(bgmFileFadeTimer as never);
+        bgmFileFadeTimer = null;
+        if (pauseAtEnd && target === 0) {
+          const entry = bgmFileCache[bgmFileStage];
+          if (entry && entry.el) { try { entry.el.pause(); } catch { /* noop */ } }
+        }
+      }
+    }, 40);
+  } catch { /* audio is optional */ }
+}
+/** 切換分頁自動靜音/降噪：隱藏時 BGM 淡出並暫停脈衝（程序化 fadeGain +
+ *  音檔音量淡化後 pause），回前景依設定淡入恢復；不影響遊戲狀態，錯誤靜默。 */
+function onVisibilityChange(): void {
+  try {
+    bgmHidden = typeof document !== 'undefined' && !!document.hidden;
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.dataset.bgmVisibility = bgmHidden ? 'hidden' : 'visible';
+    }
+    if (!settings.music) return;
+    if (bgmHidden) {
+      if (bgmNodes && audioCtx) {
+        bgmNodes.fadeGain.gain.setTargetAtTime(0.0001, audioCtx.currentTime, 0.12);
+      }
+      if (bgmFileStage) fadeBgmFileTo(0, 360, true);
+      return;
+    }
+    bgmFileBlockedStage = '';
+    if (bgmNodes && audioCtx) {
+      bgmNodes.fadeGain.gain.setTargetAtTime(1, audioCtx.currentTime, 0.25);
+    }
+    if (bgmFileStage && bgmFileStage === bgmStageDesired) {
+      const entry = bgmFileCache[bgmFileStage];
+      if (entry && entry.el) {
+        const played = entry.el.play();
+        if (played && typeof played.catch === 'function') played.catch(() => { /* stay silent */ });
+      }
+      fadeBgmFileTo(1, 500, false);
+    } else {
+      if (bgmFileStage) stopBgmFile();
+      updateBgmStage(); // 依目前 stage/設定恢復（音檔優先，否則程序化）
+    }
+  } catch { /* audio is optional; never break the game for it */ }
+}
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('visibilitychange', onVisibilityChange);
+}
 
 function updateBgmStage(): void {
   const lost = state.pieces.filter((p) => !p.alive).length;
@@ -68,9 +237,24 @@ function updateBgmStage(): void {
   if (typeof document !== 'undefined' && document.body) {
     if (document.body.dataset.bgmStage !== stage) document.body.dataset.bgmStage = stage;
     if (!document.body.dataset.ducking) document.body.dataset.ducking = 'off';
+    if (!document.body.dataset.bgmVisibility) document.body.dataset.bgmVisibility = 'visible';
   }
-  if (!bgmNodes || !audioCtx || bgmStageApplied === stage) return;
+  if (!settings.music) return;
+  probeBgmFile(stage);
+  const entry = bgmFileCache[stage];
+  if (entry && entry.state === 'ready' && bgmFileBlockedStage !== stage) {
+    if (!bgmHidden && bgmFileStage !== stage) playBgmFile(stage);
+    else if (bgmFileStage === stage) syncBgmFileVolume();
+    return;
+  }
+  if (bgmFileStage) stopBgmFile();
+  if (!bgmNodes || !audioCtx) {
+    if (!bgmHidden) startProceduralBgm();
+    return;
+  }
+  if (bgmStageApplied === stage) return;
   bgmStageApplied = stage;
+  if (typeof document !== 'undefined' && document.body) document.body.dataset.bgmSource = 'synth';
   const def = BGM_STAGES[stage];
   const t = audioCtx.currentTime;
   for (const key of ['sea', 'hum', 'pad', 'pulse', 'tension', 'bell']) {
@@ -92,7 +276,7 @@ function bgmNote(freq: number, dur: number, gain: number, dest: any, type = 'sin
   osc.start(t); osc.stop(t + dur + 0.05);
 }
 function bgmPulseStep(): void {
-  if (!bgmNodes || !settings.music) return;
+  if (!bgmNodes || !settings.music || bgmHidden) return; // 切換分頁：脈衝暫停
   const stage = bgmStageDesired;
   const step = bgmNodes.step++;
   const def = BGM_STAGES[stage];
@@ -111,6 +295,8 @@ function bgmPulseStep(): void {
 function setMusic(on: boolean): void {
   try {
     if (!on) {
+      stopBgmFile();
+      if (typeof document !== 'undefined' && document.body) document.body.dataset.bgmSource = 'off';
       if (bgmNodes) {
         const nodes = bgmNodes;
         bgmNodes = null;
@@ -126,13 +312,28 @@ function setMusic(on: boolean): void {
       }
       return;
     }
-    if (!ensureAudio() || !musicBus) return;
+    // 開音樂（使用者互動）：預探 web/bgm 各 stage，音檔優先、缺檔程序化。
+    // WebAudio 不可用時真實音檔仍可播（HTMLAudio），故 ensureAudio 失敗不早退。
+    bgmFileBlockedStage = '';
+    probeAllBgm();
+    ensureAudio();
     applyMixerVolumes();
-    if (bgmNodes) { updateBgmStage(); return; }
+    updateBgmStage();
+  } catch { /* music is optional; never break the game for it */ }
+}
+/** 程序化分層 BGM 啟動（無真實音檔/音檔被擋時的回落）；已啟動則只同步 stage。 */
+function startProceduralBgm(): boolean {
+  try {
+    if (!ensureAudio() || !musicBus) return false;
+    applyMixerVolumes();
+    if (bgmNodes) { updateBgmStage(); return true; }
+    const fadeGain = audioCtx.createGain(); // 切換分頁淡出/恢復的總閘門
+    fadeGain.gain.value = bgmHidden ? 0.0001 : 1;
+    fadeGain.connect(musicBus);
     const layer = (): any => {
       const g = audioCtx.createGain();
       g.gain.value = 0.0001;
-      g.connect(musicBus);
+      g.connect(fadeGain);
       return g;
     };
     const layers: Record<string, any> = {
@@ -167,15 +368,17 @@ function setMusic(on: boolean): void {
     const timer = typeof window.setInterval === 'function'
       ? window.setInterval(bgmPulseStep, 480) : null;
     bgmNodes = {
-      layers, seaFilter, timer, step: 0,
+      layers, seaFilter, fadeGain, timer, step: 0,
       stop: () => {
         for (const src of sources) { try { src.stop(); } catch { /* already stopped */ } }
         for (const key of Object.keys(layers)) { try { layers[key].disconnect(); } catch { /* noop */ } }
+        try { fadeGain.disconnect(); } catch { /* noop */ }
       },
     };
     bgmStageApplied = '';
     updateBgmStage();
-  } catch { /* music is optional; never break the game for it */ }
+    return true;
+  } catch { return false; /* music is optional; never break the game for it */ }
 }
 
 // ---------- voice: original JP lines, mp3 -> speechSynthesis -> subtitle ----------

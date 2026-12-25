@@ -557,12 +557,12 @@ for (const needle of ['.command-panel', '.command-scan', '.skill-icon-ring', '.c
 }
 console.log('command ok: deploy/skill panel + preview range + charge cast + unified choices verified'); console.log('cohesion ok: one type/spacing/color/icon/easing/light language across all views verified');
 // ---------- Audio Engine 階段C：合成註冊表/混音/ducking/BGM/音檔替換 ----------
-const sfxEntries = [...appTs.matchAll(/registerSfx\('([^']+)', \{ label: '([^']+)', file: '([^']+)', gain: [0-9.]+, layers: \[([\s\S]*?)\n\] \}\);/g)];
-if (sfxEntries.length < 24) throw new Error('sfx registry should have >= 24 sounds, got ' + sfxEntries.length);
+const sfxEntries = [...appTs.matchAll(/registerSfx\('([^']+)', \{ label: '([^']+)', file: '([^']+)', gain: [0-9.]+,(?: reverb: [0-9.]+,)?(?: fixedPitch: true,)? layers: \[([\s\S]*?)\n\] \}\);/g)];
+if (sfxEntries.length < 28) throw new Error('sfx registry should have >= 28 sounds, got ' + sfxEntries.length);
 const sfxNames = new Set(sfxEntries.map((m) => m[1]));
 for (const name of ['select', 'ui-click', 'ui-confirm', 'error', 'end', 'slide', 'land', 'move', 'blade',
   'capture', 'corehit', 'shieldbreak', 'lantern', 'pressure', 'skill-tribunal', 'skill-seaborn', 'card',
-  'trapped-sea', 'trapped-light', 'tide', 'fulltide', 'territory', 'promotion', 'summon', 'rescue', 'win', 'lose']) {
+  'trapped-sea', 'trapped-light', 'chain', 'tide', 'fulltide', 'territory', 'promotion', 'summon', 'rescue', 'win', 'lose']) {
   if (!sfxNames.has(name)) throw new Error('sfx registry missing: ' + name);
 }
 const readme = readFileSync(join(root, 'README.md'), 'utf8');
@@ -578,7 +578,7 @@ for (const [, name, , file, layers] of sfxEntries) {
 }
 if (appTs.includes("[[660, 0, 'sine']]") || appTs.includes('notes: Record<SoundKind')) { throw new Error('old 8-bit blip table must be gone'); }
 for (const needle of ['registerSfx', 'createDynamicsCompressor', 'masterBus', 'sfxBus', 'musicBus', 'duckGain',
-  'DUCK_FACTOR = 0.6', 'duckBgm(true)', 'duckBgm(false)', 'voiceTrackVolume', 'applyMixerVolumes',
+  'DUCK_FACTOR = 0.35', 'duckBgm(true)', 'duckBgm(false)', 'voiceTrackVolume', 'applyMixerVolumes',
   'masterVol', 'probeSfxFile', 'probeAllSfx', "sfx/' + def.file + '.mp3'", "sfx/' + def.file + '.ogg'",
   'playSfxFile', 'resolveSfxName', 'BATTLE_SFX', 'SEQ_AUDIO_CUES', 'seqDeriveAudioCues', 'playSeqCue',
   'audioFired', 'BGM_STAGES', 'bgmStageFor', 'updateBgmStage', 'setTargetAtTime',
@@ -595,7 +595,74 @@ if (bodyEl.dataset.ducking !== 'off') throw new Error('ducking should be off wit
 // Real-file replacement drop-in dir documented.
 const sfxReadme = readFileSync(join(root, 'web/sfx/README.md'), 'utf8');
 if (!sfxReadme.includes('capture.mp3') || !sfxReadme.includes('.ogg')) { throw new Error('web/sfx/README.md must document mp3/ogg naming'); }
-console.log('audio ok: ' + sfxEntries.length + ' multi-layer synth sfx + 4-track mixer/compressor + ducking + BGM stages + sfx file replacement verified'); console.log('voice ok: ' + voiceEntries.length + ' original JP lines covering ' + triggers.size + ' triggers');
+console.log('audio ok: ' + sfxEntries.length + ' multi-layer synth sfx + 4-track mixer/compressor + ducking + BGM stages + sfx file replacement verified');
+// ---------- Phase 5 音訊補齊：duck 規格/visibility/bgm 音檔/混響/音高隨機/材質 ----------
+// Ducking 規格：0.35、下降 tau 0.04（~120ms）、恢復 tau 0.13（~400ms）、refcount。
+for (const needle of ['DUCK_FACTOR = 0.35', 'DUCK_ATTACK_TAU = 0.04', 'DUCK_RELEASE_TAU = 0.13',
+  'duckCount = Math.max(0, duckCount + (on ? 1 : -1))',
+  'duckCount > 0 ? DUCK_ATTACK_TAU : DUCK_RELEASE_TAU']) {
+  if (!appTs.includes(needle)) throw new Error('phase5 ducking spec missing: ' + needle);
+}
+if (appTs.includes('DUCK_FACTOR = 0.6')) throw new Error('old duck factor 0.6 must be gone');
+// 切換分頁自動靜音：visibilitychange 接線 + fadeGain + 脈衝暫停 + 音檔淡化 pause。
+for (const needle of ["addEventListener('visibilitychange', onVisibilityChange)", 'onVisibilityChange',
+  'bgmHidden', 'fadeGain', 'fadeBgmFileTo(0, 360, true)', 'fadeBgmFileTo(1, 500, false)',
+  'bgmVisibility', 'if (!bgmNodes || !settings.music || bgmHidden) return;']) {
+  if (!appTs.includes(needle)) throw new Error('phase5 visibility wiring missing: ' + needle);
+}
+// Runtime: dispatch visibilitychange both ways; telemetry flips, game untouched.
+sandbox.document.hidden = true;
+for (const fn of docListeners.visibilitychange || []) fn({ type: 'visibilitychange' });
+if (bodyEl.dataset.bgmVisibility !== 'hidden') throw new Error('visibility hidden telemetry missing');
+sandbox.document.hidden = false;
+for (const fn of docListeners.visibilitychange || []) fn({ type: 'visibilitychange' });
+if (bodyEl.dataset.bgmVisibility !== 'visible') throw new Error('visibility visible telemetry missing');
+if (!byId.status.textContent.includes('你的回合')) throw new Error('visibility toggle must not disturb game state');
+// 真實 BGM 音檔自動優先：web/bgm/<stage>.mp3|ogg 探測/循環/音量同步/缺檔回落。
+for (const needle of ['probeBgmFile', 'probeAllBgm', 'playBgmFile', 'stopBgmFile', 'syncBgmFileVolume',
+  'bgmFileVolume', "bgm/' + stage + '.mp3'", "bgm/' + stage + '.ogg'", 'entry.el.loop = true',
+  'bgmFileBlockedStage', 'startProceduralBgm', "document.body.dataset.bgmSource = 'file:' + stage",
+  "document.body.dataset.bgmSource = 'synth'"]) {
+  if (!appTs.includes(needle)) throw new Error('phase5 bgm file wiring missing: ' + needle);
+}
+const bgmReadme = readFileSync(join(root, 'web/bgm/README.md'), 'utf8');
+for (const stage of ['home', 'scout', 'battle', 'fulltide', 'settlement-win', 'settlement-lose']) {
+  if (!bgmReadme.includes(stage + '.mp3') || !bgmReadme.includes(stage + '.ogg')) {
+    throw new Error('web/bgm/README.md must document stage files: ' + stage);
+  }
+  if (!readme.includes('`' + stage + '`')) throw new Error('README bgm stage naming missing: ' + stage);
+}
+if (!readme.includes('web/bgm/') || !readme.includes('DUCK_FACTOR = 0.35')) {
+  throw new Error('README phase5 audio section missing');
+}
+// 輕混響 send bus + 程序化 impulse；關鍵音效有 reverb send 量。
+for (const needle of ['ensureReverb', 'createConvolver', 'reverbSend', 'createBuffer(2, len',
+  'sendReverb', 'dataset.reverb']) {
+  if (!appTs.includes(needle)) throw new Error('phase5 reverb missing: ' + needle);
+}
+const reverbSends = (appTs.match(/registerSfx\('[^']+', \{[^}]*?reverb: [0-9.]+,/g) || []).length;
+if (reverbSends < 8) throw new Error('key sfx should carry reverb sends >= 8, got ' + reverbSends);
+for (const name of ['lantern', 'shieldbreak', 'skill-tribunal']) {
+  if (!new RegExp("registerSfx\\('" + name + "', \\{[^}]*?reverb:").test(appTs)) {
+    throw new Error('signature sfx missing reverb send: ' + name);
+  }
+}
+// 音高微隨機 ±1.5% 擴及 tone/partials；勝負終曲等旋律音 fixedPitch 排除。
+for (const needle of ['PITCH_JITTER = 0.015', 'pitchJitter(def.fixedPitch || layer.fixedPitch)',
+  '* ratio * jitter', 'layer.freqEnd * jitter']) {
+  if (!appTs.includes(needle)) throw new Error('phase5 pitch jitter missing: ' + needle);
+}
+for (const name of ['win', 'lose', 'promotion', 'fulltide']) {
+  if (!new RegExp("registerSfx\\('" + name + "', \\{[^}]*?fixedPitch: true").test(appTs)) {
+    throw new Error('melodic sfx must exclude pitch jitter: ' + name);
+  }
+}
+// 關鍵音效材質齊全（石板/金屬/提燈/劍刃破盾/水壓/鎖鏈/紙聲/終曲）+ 鎖鏈 cue。
+for (const needle of ['石板落子', '金屬輕觸', '提燈共鳴', '劍刃揮擊', '破盾：玻璃碎裂',
+  '水壓湧動', '受困鎖鏈', '紙聲翻動', '勝利終曲', '敗北終曲', "sound: () => 'chain'"]) {
+  if (!appTs.includes(needle)) throw new Error('phase5 key sfx material missing: ' + needle);
+}
+console.log('phase5 audio ok: duck 0.35/120ms/400ms + visibility auto-mute + bgm file priority/fallback + reverb send + pitch jitter/fixedPitch + key materials verified'); console.log('voice ok: ' + voiceEntries.length + ' original JP lines covering ' + triggers.size + ' triggers');
 console.log('design ok: banned-list self-check passed (no glass/emoji/large radius/heavy glow/overshoot/external URLs)'); console.log('web smoke ok: board=64 cells, move+skill-phase+end-turn+AI response verified');
 console.log('a11y ok: aria-labels, roving tabindex + arrow keys, coordinates, conn indicator, sound default off');
 // 階段 D structure: pure preview core + DOM overlay + tactical HUD + keywords.

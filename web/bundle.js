@@ -3140,6 +3140,8 @@ const SEQ_AUDIO_CUES                    = [
   { phase: 'settle', priority: 70, when: (p) => p.tags.includes('trapped') &&
       p.audioCues.some((c) => c.phase === 'impact' && c.sound !== 'trapped-sea' && c.sound !== 'trapped-light'),
     sound: (p) => p.trappedSide === 'seaborn' ? 'trapped-light' : 'trapped-sea' },
+  { phase: 'settle', priority: 60, when: (p) => p.tags.includes('trapped'),
+    sound: () => 'chain' }, // 受困鎖鏈收緊餘韻（impact 已播受困主聲時）
   { phase: 'settle', priority: 50, when: (p) => p.tags.includes('rescue') ||
       p.tags.includes('immune') || p.tags.includes('shield-restore'), sound: () => 'rescue' },
   { phase: 'settle', priority: 40, when: (p) => p.tags.includes('territory') && p.kind !== 'tide',
@@ -4099,8 +4101,9 @@ function presReset()       {
 // web/modules/synth.ts — concatenation unit of the web bundle (see scripts/build-web.mjs).
 // Modules share one scope in bundle order; this file is not loaded directly
 // (ES modules would fail under file:// CORS), bundle.js is the artifact.
-// Audio Engine 階段C: 多層物理質感合成音效（取代 8-bit 蜂鳴）、四軌混音
-// （主音量/音效/音樂/語音）＋壓限、真實音檔自動替換探測。
+// Audio Engine 階段C+Phase5: 多層物理質感合成音效（取代 8-bit 蜂鳴）、四軌混音
+// （主音量/音效/音樂/語音）＋壓限、真實音檔自動替換探測、輕混響 send、
+// tone/partials 音高微隨機（旋律音 fixedPitch 排除）、voice ducking 規格化。
 // 開閉原則：新音效 = registerSfx 加一列資料（layer 配方），不改播放核心。
 // 關注點分離：本檔只管「聲音怎麼合成/混音/找檔」；何時觸發由 sequencer
 // 時間軸（timeline cue 表）與 UI 事件決定；BGM/語音在 audio.ts。
@@ -4121,8 +4124,14 @@ function presReset()       {
                      
              
                                                             
+                                            
  
-                                                                                  
+                  
+                                            
+                                                                 
+                                            
+                     
+ 
 
 const tone = (freq        , freqEnd        , dur        , gain        , extra                    = {})           =>
   ({ kind: 'osc', type: 'sine', freq, freqEnd, dur, gain, ...extra });
@@ -4137,6 +4146,7 @@ const BELL                             = [[1, 1, 1], [2.02, 0.55, 0.7], [2.74, 0
 const GLASS                             = [[1, 1, 1], [2.31, 0.6, 0.6], [3.87, 0.4, 0.4], [5.13, 0.22, 0.25]];
 const BLADE                             = [[1, 1, 1], [1.5, 0.5, 0.7], [2.76, 0.34, 0.45], [4.07, 0.16, 0.28]];
 const STONE                             = [[1, 1, 1], [1.63, 0.5, 0.55], [2.48, 0.24, 0.3]];
+const CHAIN                             = [[1, 1, 1], [1.83, 0.62, 0.6], [2.97, 0.4, 0.42], [4.31, 0.22, 0.26]]; // 鎖鏈金屬環扣（短促非諧和）
 const thump = (from        , to        , dur        , gain        , at = 0)           =>
   tone(from, to, dur, gain, { at, attack: 0.004 });
 const bubble = (from        , to        , at        , gain        )           =>
@@ -4148,8 +4158,9 @@ const mechClick = (at        , gain        )           =>
 const SFX_REGISTRY                         = {};
 function registerSfx(name        , def        )       { SFX_REGISTRY[name] = def; }
 
-registerSfx('select', { label: '選棋：提燈玻璃輕觸', file: 'select', gain: 0.5, layers: [
-  part(1568, GLASS, 0.32, 0.32), tone(784, 740, 0.18, 0.16),
+registerSfx('select', { label: '選棋：金屬輕觸＋提燈玻璃', file: 'select', gain: 0.5, reverb: 0.12, layers: [
+  mechClick(0, 0.2), part(2093, BLADE, 0.28, 0.14),
+  part(1568, GLASS, 0.32, 0.3, { at: 0.015 }), tone(784, 740, 0.18, 0.14, { at: 0.015 }),
 ] });
 registerSfx('ui-click', { label: 'UI 點擊：終端機機械鍵', file: 'ui-click', gain: 0.55, layers: [
   mechClick(0, 0.5), thump(210, 130, 0.07, 0.3),
@@ -4157,7 +4168,7 @@ registerSfx('ui-click', { label: 'UI 點擊：終端機機械鍵', file: 'ui-cli
 registerSfx('ui-confirm', { label: 'UI 確認：機械鍵＋終端機雙音', file: 'ui-confirm', gain: 0.55, layers: [
   mechClick(0, 0.45), part(1175, GLASS, 0.22, 0.2, { at: 0.05 }), part(1568, GLASS, 0.3, 0.18, { at: 0.13 }),
 ] });
-registerSfx('error', { label: '錯誤：終端機低鳴拒絕', file: 'error', gain: 0.6, layers: [
+registerSfx('error', { label: '錯誤：終端機低鳴拒絕', file: 'error', gain: 0.6, fixedPitch: true, layers: [
   mechClick(0, 0.4),
   tone(185, 165, 0.22, 0.34, { type: 'sawtooth', filter: 'lowpass', filterFreq: 720, filterEnd: 480 }),
   tone(196, 175, 0.22, 0.22, { type: 'sawtooth', filter: 'lowpass', filterFreq: 720, filterEnd: 480 }),
@@ -4177,35 +4188,37 @@ registerSfx('move', { label: '移動（直呼相容）：滑行＋落子', file:
   noiseL('pink', 'bandpass', 950, 520, 0.3, 0.3, { q: 1.1, attack: 0.05 }),
   thump(124, 47, 0.3, 0.9, 0.24), part(212, STONE, 0.22, 0.28, { at: 0.24 }),
 ] });
-registerSfx('blade', { label: '劍刃揮擊：破風＋金屬共鳴', file: 'blade', gain: 0.75, layers: [
+registerSfx('blade', { label: '劍刃揮擊：破風＋金屬共鳴', file: 'blade', gain: 0.75, reverb: 0.16, layers: [
   noiseL('white', 'highpass', 6200, 1900, 0.18, 0.3, { attack: 0.03 }),
   part(2637, BLADE, 0.55, 0.16, { at: 0.07 }),
 ] });
-registerSfx('capture', { label: '吃子衝擊：重擊＋刃鳴＋碎屑', file: 'capture', gain: 1, layers: [
+registerSfx('capture', { label: '吃子衝擊：重擊＋刃鳴＋碎屑', file: 'capture', gain: 1, reverb: 0.18, layers: [
   thump(148, 40, 0.38, 1), noiseL('white', 'lowpass', 1400, 500, 0.22, 0.55),
   part(1976, BLADE, 0.6, 0.24, { at: 0.02 }),
   noiseL('white', 'highpass', 3400, 5200, 0.3, 0.16, { at: 0.06 }),
 ] });
-registerSfx('corehit', { label: '核心擊破：巨震＋玻璃＋低鳴', file: 'corehit', gain: 1, layers: [
+registerSfx('corehit', { label: '核心擊破：巨震＋玻璃＋低鳴', file: 'corehit', gain: 1, reverb: 0.3, layers: [
   thump(110, 32, 0.7, 1), noiseL('brown', 'lowpass', 520, 140, 0.6, 0.7),
   part(2349, GLASS, 0.9, 0.3, { at: 0.03 }), part(131, BELL, 1.4, 0.42, { at: 0.05 }),
 ] });
-registerSfx('shieldbreak', { label: '破盾：玻璃碎裂（噪聲＋高頻碎片）', file: 'shieldbreak', gain: 0.95, layers: [
+registerSfx('shieldbreak', { label: '破盾：玻璃碎裂（噪聲＋高頻碎片）', file: 'shieldbreak', gain: 0.95, reverb: 0.26, layers: [
   noiseL('white', 'highpass', 3800, 6500, 0.28, 0.5, { attack: 0.003 }),
   part(3136, GLASS, 0.7, 0.34), part(4186, GLASS, 0.55, 0.26, { at: 0.07 }),
   part(5274, GLASS, 0.45, 0.2, { at: 0.15 }), thump(96, 44, 0.32, 0.5),
 ] });
-registerSfx('lantern', { label: '提燈：玻璃輕響＋火焰氣息', file: 'lantern', gain: 0.65, layers: [
+registerSfx('lantern', { label: '提燈共鳴：玻璃輕響＋火焰氣息＋泛音共鳴', file: 'lantern', gain: 0.65, reverb: 0.32, layers: [
   part(1568, GLASS, 0.5, 0.26),
   noiseL('pink', 'bandpass', 420, 560, 0.7, 0.16, { q: 0.8, attack: 0.22 }),
   tone(523, 523, 0.55, 0.12, { attack: 0.12 }),
+  tone(1046, 1046, 0.5, 0.055, { at: 0.04, attack: 0.16 }),
+  tone(1568, 1568, 0.42, 0.03, { at: 0.08, attack: 0.2 }),
 ] });
 registerSfx('pressure', { label: '海嗣起手：水壓湧動＋氣泡', file: 'pressure', gain: 0.8, layers: [
   tone(74, 46, 0.65, 0.6, { attack: 0.2 }),
   noiseL('brown', 'lowpass', 260, 420, 0.65, 0.5, { attack: 0.2 }),
   bubble(320, 880, 0.1, 0.14), bubble(260, 720, 0.26, 0.12), bubble(390, 990, 0.42, 0.1),
 ] });
-registerSfx('skill-tribunal', { label: '審判庭技能：鐘聲＋燈火', file: 'skill-tribunal', gain: 0.9, layers: [
+registerSfx('skill-tribunal', { label: '審判庭技能：鐘聲＋燈火', file: 'skill-tribunal', gain: 0.9, reverb: 0.34, layers: [
   part(392, BELL, 1.5, 0.5), part(784, BELL, 1.1, 0.24, { at: 0.04 }),
   part(1568, GLASS, 0.5, 0.2, { at: 0.02 }),
   noiseL('pink', 'bandpass', 460, 640, 0.9, 0.18, { q: 0.8, attack: 0.25 }),
@@ -4216,8 +4229,9 @@ registerSfx('skill-seaborn', { label: '海嗣技能：水壓＋氣泡湧升', fi
   bubble(240, 760, 0.08, 0.16), bubble(330, 940, 0.24, 0.15),
   bubble(210, 640, 0.4, 0.13), bubble(420, 1100, 0.55, 0.11),
 ] });
-registerSfx('card', { label: '判令卡：紙面翻動＋終端機確認', file: 'card', gain: 0.7, layers: [
+registerSfx('card', { label: '判令卡：紙聲翻動＋終端機確認', file: 'card', gain: 0.7, reverb: 0.1, layers: [
   noiseL('pink', 'bandpass', 1800, 900, 0.2, 0.34, { q: 1.4, attack: 0.02 }),
+  noiseL('white', 'bandpass', 3200, 1500, 0.14, 0.18, { q: 1.1, at: 0.07, attack: 0.015 }),
   mechClick(0.12, 0.36), part(988, BELL, 0.7, 0.2, { at: 0.14 }),
 ] });
 registerSfx('trapped-sea', { label: '受困（海水）：吞沒＋氣泡下沉', file: 'trapped-sea', gain: 0.85, layers: [
@@ -4225,17 +4239,23 @@ registerSfx('trapped-sea', { label: '受困（海水）：吞沒＋氣泡下沉'
   noiseL('brown', 'lowpass', 640, 220, 0.5, 0.55, { attack: 0.04 }),
   bubble(620, 300, 0.12, 0.13), bubble(480, 240, 0.3, 0.11),
 ] });
-registerSfx('trapped-light', { label: '受困（燈光）：光牢嗡鳴＋玻璃', file: 'trapped-light', gain: 0.85, layers: [
+registerSfx('trapped-light', { label: '受困（燈光）：光牢嗡鳴＋玻璃', file: 'trapped-light', gain: 0.85, reverb: 0.16, layers: [
   tone(880, 860, 0.55, 0.22, { attack: 0.02 }),
   tone(1318, 1290, 0.45, 0.12, { attack: 0.02 }),
   part(2093, GLASS, 0.6, 0.26), thump(140, 70, 0.3, 0.4),
+] });
+registerSfx('chain', { label: '受困鎖鏈：金屬環扣收緊', file: 'chain', gain: 0.8, reverb: 0.14, layers: [
+  part(2637, CHAIN, 0.3, 0.3), part(2093, CHAIN, 0.34, 0.26, { at: 0.09 }),
+  part(1568, CHAIN, 0.42, 0.24, { at: 0.19 }),
+  noiseL('white', 'bandpass', 3600, 2200, 0.3, 0.2, { q: 1.6, at: 0.03, attack: 0.01 }),
+  thump(132, 64, 0.3, 0.42, 0.19),
 ] });
 registerSfx('tide', { label: '潮汐推進：浪聲湧上＋泡沫', file: 'tide', gain: 0.9, layers: [
   noiseL('pink', 'lowpass', 320, 980, 0.95, 0.62, { attack: 0.34 }),
   noiseL('brown', 'lowpass', 240, 380, 0.95, 0.5, { attack: 0.3 }),
   noiseL('white', 'highpass', 2600, 3800, 0.6, 0.14, { at: 0.38, attack: 0.2 }),
 ] });
-registerSfx('fulltide', { label: '滿潮決戰：低鳴＋遠鐘＋浪湧', file: 'fulltide', gain: 1, layers: [
+registerSfx('fulltide', { label: '滿潮決戰：低鳴＋遠鐘＋浪湧', file: 'fulltide', gain: 1, reverb: 0.24, fixedPitch: true, layers: [
   tone(55, 55, 1.8, 0.72, { attack: 0.5 }), tone(82.4, 82.4, 1.8, 0.4, { attack: 0.5 }),
   noiseL('brown', 'lowpass', 300, 640, 1.7, 0.6, { attack: 0.6 }),
   part(196, BELL, 2, 0.36, { at: 0.15 }),
@@ -4244,26 +4264,26 @@ registerSfx('territory', { label: '領地波紋：水面漣漪/燈火擴散', fi
   tone(660, 440, 0.4, 0.2, { attack: 0.03 }),
   noiseL('pink', 'bandpass', 820, 520, 0.45, 0.2, { q: 1, attack: 0.08 }),
 ] });
-registerSfx('promotion', { label: '升變：鐘聲上揚＋火焰', file: 'promotion', gain: 0.85, layers: [
+registerSfx('promotion', { label: '升變：鐘聲上揚＋火焰', file: 'promotion', gain: 0.85, reverb: 0.3, fixedPitch: true, layers: [
   part(523, BELL, 1, 0.36), part(784, BELL, 1.1, 0.32, { at: 0.14 }),
   noiseL('pink', 'bandpass', 460, 720, 0.8, 0.18, { q: 0.8, attack: 0.2 }),
   thump(110, 55, 0.4, 0.45, 0.14),
 ] });
-registerSfx('summon', { label: '召喚：湧現＋泛音', file: 'summon', gain: 0.8, layers: [
+registerSfx('summon', { label: '召喚：湧現＋泛音', file: 'summon', gain: 0.8, reverb: 0.2, layers: [
   noiseL('pink', 'bandpass', 380, 1100, 0.6, 0.36, { q: 1, attack: 0.18 }),
   part(659, BELL, 0.9, 0.28, { at: 0.18 }), bubble(300, 820, 0.22, 0.1),
 ] });
-registerSfx('rescue', { label: '解除受困/護盾恢復：燈火重燃', file: 'rescue', gain: 0.7, layers: [
+registerSfx('rescue', { label: '解除受困/護盾恢復：燈火重燃', file: 'rescue', gain: 0.7, reverb: 0.2, layers: [
   part(1318, GLASS, 0.55, 0.26), tone(659, 659, 0.5, 0.16, { attack: 0.06 }),
   noiseL('pink', 'bandpass', 440, 620, 0.6, 0.14, { q: 0.8, attack: 0.18 }),
 ] });
-registerSfx('win', { label: '勝利結算：鐘聲琶音＋提燈', file: 'win', gain: 0.95, layers: [
+registerSfx('win', { label: '勝利終曲：鐘聲琶音＋提燈', file: 'win', gain: 0.95, reverb: 0.3, fixedPitch: true, layers: [
   part(523, BELL, 1.4, 0.4), part(659, BELL, 1.4, 0.38, { at: 0.17 }),
   part(784, BELL, 1.5, 0.4, { at: 0.34 }), part(1047, BELL, 1.9, 0.44, { at: 0.53 }),
   noiseL('pink', 'bandpass', 460, 660, 1.4, 0.16, { q: 0.8, attack: 0.3 }),
   thump(98, 49, 0.6, 0.5, 0.53),
 ] });
-registerSfx('lose', { label: '敗北結算：沉鐘＋海潮吞沒', file: 'lose', gain: 0.95, layers: [
+registerSfx('lose', { label: '敗北終曲：沉鐘＋海潮吞沒', file: 'lose', gain: 0.95, reverb: 0.3, fixedPitch: true, layers: [
   part(392, BELL, 1.5, 0.4), part(330, BELL, 1.6, 0.38, { at: 0.24 }),
   part(262, BELL, 2.1, 0.42, { at: 0.5 }),
   noiseL('brown', 'lowpass', 280, 520, 1.9, 0.55, { at: 0.2, attack: 0.6 }),
@@ -4277,7 +4297,10 @@ let masterBus      = null;
 let sfxBus      = null;
 let musicBus      = null;
 let duckGain      = null;
-const DUCK_FACTOR = 0.6; // 語音時 BGM 降至 60%（-40%）
+let reverbSend      = null; // 輕混響 send bus（null = 降級無混響，靜默）
+const DUCK_FACTOR = 0.35; // Phase5 規格：語音時 BGM 降至 35%（約 -9dB，語音清晰優先）
+const DUCK_ATTACK_TAU = 0.04; // setTargetAtTime tau 0.04 ≈ 120ms 內降至目標（3 tau）
+const DUCK_RELEASE_TAU = 0.13; // tau 0.13 ≈ 400ms 恢復（3 tau），不搶耳
 let duckCount = 0;
 
 function ensureAudio()          {
@@ -4295,13 +4318,49 @@ function ensureAudio()          {
       duckGain = audioCtx.createGain(); duckGain.gain.value = duckCount > 0 ? DUCK_FACTOR : 1;
       musicBus = audioCtx.createGain();
       musicBus.connect(duckGain).connect(masterBus);
+      ensureReverb();
       applyMixerVolumes();
     }
     if (audioCtx.state === 'suspended') void audioCtx.resume();
     return true;
   } catch { return false; }
 }
+/** 輕混響：程序化 impulse response（立體聲衰減噪聲 ~1.8s）send bus。
+ *  layer gain --send--> reverbSend -> convolver -> return -> sfxBus（音效音量
+ *  只套用一次）。建立失敗靜默降級：reverbSend 保持 null，乾聲照播。 */
+function ensureReverb()       {
+  if (reverbSend || !audioCtx || !sfxBus) return;
+  try {
+    const dur = 1.8;
+    const len = Math.floor(audioCtx.sampleRate * dur);
+    const impulse = audioCtx.createBuffer(2, len, audioCtx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = impulse.getChannelData(ch);
+      for (let i = 0; i < len; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.6);
+      }
+    }
+    const convolver = audioCtx.createConvolver();
+    convolver.buffer = impulse;
+    const damp = audioCtx.createBiquadFilter(); // 尾音收暗，避免高頻毛邊
+    damp.type = 'lowpass'; damp.frequency.value = 4200;
+    const ret = audioCtx.createGain();
+    ret.gain.value = 0.55;
+    reverbSend = audioCtx.createGain();
+    reverbSend.connect(convolver).connect(damp).connect(ret).connect(sfxBus);
+    if (typeof document !== 'undefined' && document.body) document.body.dataset.reverb = 'on';
+  } catch {
+    reverbSend = null;
+    if (typeof document !== 'undefined' && document.body) document.body.dataset.reverb = 'off';
+  }
+}
+/** 音高微隨機 ±1.5%：tone/partials 層避免機械重複；旋律音以 fixedPitch 排除。 */
+const PITCH_JITTER = 0.015;
+function pitchJitter(fixed                     )         {
+  return fixed ? 1 : 1 + (Math.random() * 2 - 1) * PITCH_JITTER;
+}
 function applyMixerVolumes()       {
+  syncBgmFileVolume(); // 真實 BGM 音檔（HTMLAudio）同步主/音樂音量，見 audio.ts
   if (!audioCtx || !masterBus) return;
   const t = audioCtx.currentTime;
   const ramp = (node     , v        )       => {
@@ -4315,16 +4374,20 @@ function applyMixerVolumes()       {
 function voiceTrackVolume()         {
   return Math.max(0, Math.min(1, ((settings.masterVol ?? 80) / 100) * (settings.voiceVol / 100)));
 }
-/** Voice ducking：refcount 支援重疊語音；降 0.25s、回復較慢不搶耳。 */
+/** Voice ducking（Phase5 規格）：refcount 支援重疊語音；目標 DUCK_FACTOR
+ *  0.35，下降 tau 0.04（約 120ms 內到位）、恢復 tau 0.13（約 400ms）。
+ *  程序化 BGM 走 duckGain；真實 BGM 音檔以 syncBgmFileVolume 同步同一係數。 */
 function duckBgm(on         )       {
   duckCount = Math.max(0, duckCount + (on ? 1 : -1));
   if (typeof document !== 'undefined' && document.body) {
     document.body.dataset.ducking = duckCount > 0 ? 'on' : 'off';
   }
+  syncBgmFileVolume();
   if (!audioCtx || !duckGain) return;
   const t = audioCtx.currentTime;
   duckGain.gain.cancelScheduledValues(t);
-  duckGain.gain.setTargetAtTime(duckCount > 0 ? DUCK_FACTOR : 1, t, duckCount > 0 ? 0.09 : 0.32);
+  duckGain.gain.setTargetAtTime(duckCount > 0 ? DUCK_FACTOR : 1, t,
+    duckCount > 0 ? DUCK_ATTACK_TAU : DUCK_RELEASE_TAU);
 }
 
 // ---------- 合成播放核心 ----------
@@ -4347,7 +4410,8 @@ function noiseBuffer(kind        )      {
   noiseBuffers[kind] = buffer;
   return buffer;
 }
-function playLayer(layer          , defGain        , startAt        )       {
+function playLayer(layer          , def        , startAt        )       {
+  const defGain = def.gain;
   const at = startAt + (layer.at || 0);
   const peak = Math.max(0.0002, layer.gain * defGain * 0.5);
   const attack = layer.attack ?? 0.008;
@@ -4355,6 +4419,14 @@ function playLayer(layer          , defGain        , startAt        )       {
     gainNode.gain.setValueAtTime(0.0001, at);
     gainNode.gain.linearRampToValueAtTime(level, at + Math.min(attack, dur * 0.9));
     gainNode.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+  };
+  const sendReverb = (gainNode     )       => {
+    if (!def.reverb || !reverbSend) return; // 無混響時靜默降級，乾聲照播
+    try {
+      const send = audioCtx.createGain();
+      send.gain.value = def.reverb;
+      gainNode.connect(send).connect(reverbSend);
+    } catch { /* reverb is optional */ }
   };
   const chain = (source     , gainNode     )       => {
     if (layer.filter) {
@@ -4367,6 +4439,7 @@ function playLayer(layer          , defGain        , startAt        )       {
       filter.Q.value = layer.q ?? 0.7;
       source.connect(filter).connect(gainNode).connect(sfxBus);
     } else source.connect(gainNode).connect(sfxBus);
+    sendReverb(gainNode);
   };
   if (layer.kind === 'noise') {
     const src = audioCtx.createBufferSource();
@@ -4379,22 +4452,25 @@ function playLayer(layer          , defGain        , startAt        )       {
     src.start(at, Math.random() * 1.2);
     src.stop(at + layer.dur + 0.05);
   } else if (layer.kind === 'partials') {
+    const jitter = pitchJitter(def.fixedPitch || layer.fixedPitch); // 同層共用，保泛音比例
     for (const [ratio, rel, durScale] of layer.partials || [[1, 1, 1]]) {
       const osc = audioCtx.createOscillator();
       osc.type = 'sine';
-      osc.frequency.value = (layer.freq || 440) * ratio;
+      osc.frequency.value = (layer.freq || 440) * ratio * jitter;
       const gain = audioCtx.createGain();
       env(gain, layer.dur * durScale, peak * rel);
       osc.connect(gain).connect(sfxBus);
+      sendReverb(gain);
       osc.start(at);
       osc.stop(at + layer.dur * durScale + 0.05);
     }
   } else {
+    const jitter = pitchJitter(def.fixedPitch || layer.fixedPitch);
     const osc = audioCtx.createOscillator();
     osc.type = layer.type || 'sine';
-    osc.frequency.setValueAtTime(layer.freq || 440, at);
+    osc.frequency.setValueAtTime((layer.freq || 440) * jitter, at);
     if (layer.freqEnd && layer.freqEnd !== layer.freq) {
-      osc.frequency.exponentialRampToValueAtTime(Math.max(20, layer.freqEnd), at + layer.dur);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(20, layer.freqEnd * jitter), at + layer.dur);
     }
     const gain = audioCtx.createGain();
     env(gain, layer.dur, peak);
@@ -4408,7 +4484,7 @@ function playSynth(name        )          {
   if (!def || !ensureAudio()) return false;
   try {
     const now = audioCtx.currentTime + 0.01;
-    for (const layer of def.layers) playLayer(layer, def.gain, now);
+    for (const layer of def.layers) playLayer(layer, def, now);
     return true;
   } catch { return false; }
 }
@@ -4475,7 +4551,7 @@ function playSfxFile(name        )          {
 // ---------- 對外入口：別名解析（陣營）＋戰鬥音去重（防 sequencer/直呼重複觸發） ----------
                         
 const BATTLE_SFX = new Set(['slide', 'land', 'move', 'blade', 'capture', 'corehit', 'shieldbreak',
-  'skill-tribunal', 'skill-seaborn', 'card', 'trapped-sea', 'trapped-light', 'tide', 'fulltide',
+  'skill-tribunal', 'skill-seaborn', 'card', 'trapped-sea', 'trapped-light', 'chain', 'tide', 'fulltide',
   'territory', 'promotion', 'summon', 'rescue', 'lantern', 'pressure']);
 const lastSfxAt                         = {};
 function resolveSfxName(kind        , side         )         {
@@ -4499,9 +4575,10 @@ function playSound(kind           , opts                                     = {
 // web/modules/audio.ts — concatenation unit of the web bundle (see scripts/build-web.mjs).
 // Modules share one scope in bundle order; this file is not loaded directly
 // (ES modules would fail under file:// CORS), bundle.js is the artifact.
-// Audio Engine 階段C（與 synth.ts 分工）：本檔管「何時出聲」——動態 BGM
-// 三階段＋主畫面/結算氛圍、sequencer cue 對齊觸發、語音＋voice ducking、
-// 背景氛圍畫布；合成配方/混音/音檔探測在 synth.ts。
+// Audio Engine 階段C+Phase5（與 synth.ts 分工）：本檔管「何時出聲」——動態 BGM
+// 三階段＋主畫面/結算氛圍、web/bgm 真實音檔自動優先、切換分頁自動靜音/恢復、
+// sequencer cue 對齊觸發、語音＋voice ducking、背景氛圍畫布；
+// 合成配方/混音/sfx 音檔探測在 synth.ts。
 
 // ---------- sequencer cue 對齊：起手(anticipation)/滑行(glide)/命中(impact)/波紋(settle) ----------
 // 每個 plan 只觸發一次（audioFired 去重）；skip/cancel 不補播；特效關閉走
@@ -4551,10 +4628,178 @@ function bgmStageFor(view        , round        , lateRound        , over       
 let bgmStageDesired = 'home';
 let bgmStageApplied = '';
                     
-                                                                            
+                                                                                           
                    
  
 let bgmNodes                  = null;
+
+// ---------- Phase5 真實 BGM 音檔自動優先：web/bgm/<stage>.mp3|ogg ----------
+// stage 鍵同 BGM_STAGES（home/scout/battle/fulltide/settlement-win/-lose）。
+// 有檔：HTMLAudio 循環播放（file:// 可運作），音量 = 主×音樂×0.55×duck×淡化，
+// 與程序化 BGM 同一套設定與 voice ducking；缺檔/探測失敗回落程序化分層 BGM。
+// 探測背景進行、不阻塞、不報錯（比照 web/sfx 探測）；探測中先播程序化，
+// 探到檔案再切換。自動播放被擋（NotAllowedError）不標記缺檔，改播程序化，
+// 下次使用者開音樂/回前景再試。
+                                                                                    
+const bgmFileCache                               = {};
+let bgmFileStage = ''; // 目前以音檔播放的 stage（'' = 程序化 BGM）
+let bgmFileBlockedStage = ''; // 自動播放被擋的 stage，避免反覆嘗試
+let bgmFileFade = 1; // 切換分頁淡化係數 0..1
+let bgmFileFadeTimer          = null;
+let bgmHidden = false; // 切換分頁自動靜音中（只影響聲音，不影響遊戲狀態）
+
+function bgmFileVolume()         {
+  const duck = duckCount > 0 ? DUCK_FACTOR : 1;
+  return Math.max(0, Math.min(1,
+    ((settings.masterVol ?? 80) / 100) * (settings.musicVol / 100) * 0.55 * duck * bgmFileFade));
+}
+/** 音量/ducking 變更時同步真實 BGM 音檔（synth.ts applyMixerVolumes/duckBgm 呼叫）。 */
+function syncBgmFileVolume()       {
+  try {
+    const entry = bgmFileCache[bgmFileStage];
+    if (entry && entry.el) entry.el.volume = bgmFileVolume();
+  } catch { /* audio is optional */ }
+}
+function probeBgmFile(stage        )       {
+  if (bgmFileCache[stage] || !BGM_STAGES[stage]) return;
+  if (typeof Audio === 'undefined') {
+    bgmFileCache[stage] = { state: 'none', src: '', el: null };
+    return;
+  }
+  const entry               = { state: 'probing', src: '', el: null };
+  bgmFileCache[stage] = entry;
+  const candidates = ['bgm/' + stage + '.mp3', 'bgm/' + stage + '.ogg'];
+  let idx = 0;
+  const attempt = ()       => {
+    if (idx >= candidates.length) { entry.state = 'none'; entry.el = null; return; }
+    try {
+      const elx = new Audio();
+      entry.el = elx;
+      elx.preload = 'metadata';
+      let settled = false;
+      const timer = window.setTimeout(() => { if (!settled) { settled = true; idx++; attempt(); } }, 4000);
+      elx.addEventListener('loadedmetadata', () => {
+        if (settled) return;
+        settled = true; clearTimeout(timer);
+        entry.state = 'ready'; entry.src = candidates[idx];
+        if (settings.music && !bgmHidden && stage === bgmStageDesired) updateBgmStage();
+      });
+      elx.addEventListener('error', () => {
+        if (settled) return;
+        settled = true; clearTimeout(timer); idx++; attempt();
+      });
+      elx.src = candidates[idx];
+    } catch { entry.state = 'none'; entry.el = null; }
+  };
+  attempt();
+}
+function probeAllBgm()       {
+  Object.keys(BGM_STAGES).forEach((stage, i) => {
+    window.setTimeout(() => probeBgmFile(stage), i * 60);
+  });
+}
+function stopBgmFile()       {
+  if (bgmFileFadeTimer) { clearInterval(bgmFileFadeTimer         ); bgmFileFadeTimer = null; }
+  bgmFileFade = 1;
+  for (const stage of Object.keys(bgmFileCache)) {
+    const entry = bgmFileCache[stage];
+    if (entry && entry.el) { try { entry.el.pause(); } catch { /* noop */ } }
+  }
+  bgmFileStage = '';
+}
+function playBgmFile(stage        )          {
+  const entry = bgmFileCache[stage];
+  if (!entry || entry.state !== 'ready' || !entry.el) return false;
+  try {
+    for (const other of Object.keys(bgmFileCache)) {
+      if (other !== stage && bgmFileCache[other].el) {
+        try { bgmFileCache[other].el.pause(); } catch { /* noop */ }
+      }
+    }
+    bgmFileStage = stage;
+    entry.el.loop = true;
+    syncBgmFileVolume();
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.dataset.bgmSource = 'file:' + stage;
+    }
+    // 程序化分層靜音待命（切回無檔 stage 時 updateBgmStage 重新 ramp）。
+    if (bgmNodes && audioCtx) {
+      const t = audioCtx.currentTime;
+      for (const key of Object.keys(bgmNodes.layers)) {
+        bgmNodes.layers[key].gain.setTargetAtTime(0.0001, t, 0.4);
+      }
+      bgmStageApplied = '';
+    }
+    const played = entry.el.play();
+    if (played && typeof played.catch === 'function') {
+      played.catch((err     ) => {
+        if (bgmFileStage !== stage) return;
+        bgmFileStage = '';
+        if (err && err.name === 'NotAllowedError') bgmFileBlockedStage = stage;
+        else entry.state = 'none';
+        if (settings.music && !bgmHidden) startProceduralBgm();
+      });
+    }
+    return true;
+  } catch { return false; }
+}
+function fadeBgmFileTo(target        , ms        , pauseAtEnd         )       {
+  try {
+    if (bgmFileFadeTimer) clearInterval(bgmFileFadeTimer         );
+    const from = bgmFileFade;
+    const steps = Math.max(1, Math.round(ms / 40));
+    let i = 0;
+    bgmFileFadeTimer = window.setInterval(() => {
+      i++;
+      bgmFileFade = from + (target - from) * Math.min(1, i / steps);
+      syncBgmFileVolume();
+      if (i >= steps) {
+        if (bgmFileFadeTimer) clearInterval(bgmFileFadeTimer         );
+        bgmFileFadeTimer = null;
+        if (pauseAtEnd && target === 0) {
+          const entry = bgmFileCache[bgmFileStage];
+          if (entry && entry.el) { try { entry.el.pause(); } catch { /* noop */ } }
+        }
+      }
+    }, 40);
+  } catch { /* audio is optional */ }
+}
+/** 切換分頁自動靜音/降噪：隱藏時 BGM 淡出並暫停脈衝（程序化 fadeGain +
+ *  音檔音量淡化後 pause），回前景依設定淡入恢復；不影響遊戲狀態，錯誤靜默。 */
+function onVisibilityChange()       {
+  try {
+    bgmHidden = typeof document !== 'undefined' && !!document.hidden;
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.dataset.bgmVisibility = bgmHidden ? 'hidden' : 'visible';
+    }
+    if (!settings.music) return;
+    if (bgmHidden) {
+      if (bgmNodes && audioCtx) {
+        bgmNodes.fadeGain.gain.setTargetAtTime(0.0001, audioCtx.currentTime, 0.12);
+      }
+      if (bgmFileStage) fadeBgmFileTo(0, 360, true);
+      return;
+    }
+    bgmFileBlockedStage = '';
+    if (bgmNodes && audioCtx) {
+      bgmNodes.fadeGain.gain.setTargetAtTime(1, audioCtx.currentTime, 0.25);
+    }
+    if (bgmFileStage && bgmFileStage === bgmStageDesired) {
+      const entry = bgmFileCache[bgmFileStage];
+      if (entry && entry.el) {
+        const played = entry.el.play();
+        if (played && typeof played.catch === 'function') played.catch(() => { /* stay silent */ });
+      }
+      fadeBgmFileTo(1, 500, false);
+    } else {
+      if (bgmFileStage) stopBgmFile();
+      updateBgmStage(); // 依目前 stage/設定恢復（音檔優先，否則程序化）
+    }
+  } catch { /* audio is optional; never break the game for it */ }
+}
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('visibilitychange', onVisibilityChange);
+}
 
 function updateBgmStage()       {
   const lost = state.pieces.filter((p) => !p.alive).length;
@@ -4566,9 +4811,24 @@ function updateBgmStage()       {
   if (typeof document !== 'undefined' && document.body) {
     if (document.body.dataset.bgmStage !== stage) document.body.dataset.bgmStage = stage;
     if (!document.body.dataset.ducking) document.body.dataset.ducking = 'off';
+    if (!document.body.dataset.bgmVisibility) document.body.dataset.bgmVisibility = 'visible';
   }
-  if (!bgmNodes || !audioCtx || bgmStageApplied === stage) return;
+  if (!settings.music) return;
+  probeBgmFile(stage);
+  const entry = bgmFileCache[stage];
+  if (entry && entry.state === 'ready' && bgmFileBlockedStage !== stage) {
+    if (!bgmHidden && bgmFileStage !== stage) playBgmFile(stage);
+    else if (bgmFileStage === stage) syncBgmFileVolume();
+    return;
+  }
+  if (bgmFileStage) stopBgmFile();
+  if (!bgmNodes || !audioCtx) {
+    if (!bgmHidden) startProceduralBgm();
+    return;
+  }
+  if (bgmStageApplied === stage) return;
   bgmStageApplied = stage;
+  if (typeof document !== 'undefined' && document.body) document.body.dataset.bgmSource = 'synth';
   const def = BGM_STAGES[stage];
   const t = audioCtx.currentTime;
   for (const key of ['sea', 'hum', 'pad', 'pulse', 'tension', 'bell']) {
@@ -4590,7 +4850,7 @@ function bgmNote(freq        , dur        , gain        , dest     , type = 'sin
   osc.start(t); osc.stop(t + dur + 0.05);
 }
 function bgmPulseStep()       {
-  if (!bgmNodes || !settings.music) return;
+  if (!bgmNodes || !settings.music || bgmHidden) return; // 切換分頁：脈衝暫停
   const stage = bgmStageDesired;
   const step = bgmNodes.step++;
   const def = BGM_STAGES[stage];
@@ -4609,6 +4869,8 @@ function bgmPulseStep()       {
 function setMusic(on         )       {
   try {
     if (!on) {
+      stopBgmFile();
+      if (typeof document !== 'undefined' && document.body) document.body.dataset.bgmSource = 'off';
       if (bgmNodes) {
         const nodes = bgmNodes;
         bgmNodes = null;
@@ -4624,13 +4886,28 @@ function setMusic(on         )       {
       }
       return;
     }
-    if (!ensureAudio() || !musicBus) return;
+    // 開音樂（使用者互動）：預探 web/bgm 各 stage，音檔優先、缺檔程序化。
+    // WebAudio 不可用時真實音檔仍可播（HTMLAudio），故 ensureAudio 失敗不早退。
+    bgmFileBlockedStage = '';
+    probeAllBgm();
+    ensureAudio();
     applyMixerVolumes();
-    if (bgmNodes) { updateBgmStage(); return; }
+    updateBgmStage();
+  } catch { /* music is optional; never break the game for it */ }
+}
+/** 程序化分層 BGM 啟動（無真實音檔/音檔被擋時的回落）；已啟動則只同步 stage。 */
+function startProceduralBgm()          {
+  try {
+    if (!ensureAudio() || !musicBus) return false;
+    applyMixerVolumes();
+    if (bgmNodes) { updateBgmStage(); return true; }
+    const fadeGain = audioCtx.createGain(); // 切換分頁淡出/恢復的總閘門
+    fadeGain.gain.value = bgmHidden ? 0.0001 : 1;
+    fadeGain.connect(musicBus);
     const layer = ()      => {
       const g = audioCtx.createGain();
       g.gain.value = 0.0001;
-      g.connect(musicBus);
+      g.connect(fadeGain);
       return g;
     };
     const layers                      = {
@@ -4665,15 +4942,17 @@ function setMusic(on         )       {
     const timer = typeof window.setInterval === 'function'
       ? window.setInterval(bgmPulseStep, 480) : null;
     bgmNodes = {
-      layers, seaFilter, timer, step: 0,
+      layers, seaFilter, fadeGain, timer, step: 0,
       stop: () => {
         for (const src of sources) { try { src.stop(); } catch { /* already stopped */ } }
         for (const key of Object.keys(layers)) { try { layers[key].disconnect(); } catch { /* noop */ } }
+        try { fadeGain.disconnect(); } catch { /* noop */ }
       },
     };
     bgmStageApplied = '';
     updateBgmStage();
-  } catch { /* music is optional; never break the game for it */ }
+    return true;
+  } catch { return false; /* music is optional; never break the game for it */ }
 }
 
 // ---------- voice: original JP lines, mp3 -> speechSynthesis -> subtitle ----------

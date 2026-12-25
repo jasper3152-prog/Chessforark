@@ -314,7 +314,7 @@ docker compose up -d
   `POST /api/games/:id/undo`；WebSocket 新增 `joinSpectate`/`leaveRoom`/`chat`/`emote`；
   建局可帶 `content: "puzzle:p01|campaign:c1|daily:YYYY-MM-DD|tutorial:tutorial"` 或 `cards: true`。
 
-## 音效與動態 BGM（階段C Audio Engine）
+## 音效與動態 BGM（階段C Audio Engine＋Phase5 補齊）
 
 - **合成音效**：`web/modules/synth.ts` 以資料表註冊多層物理質感配方
   （石板 thump、滑行摩擦、劍刃金屬泛音、提燈玻璃與火焰、破盾玻璃碎裂、
@@ -328,7 +328,22 @@ docker compose up -d
 - **四軌混音**：主音量／音效／音樂／語音（設定頁），WebAudio 軌經
   DynamicsCompressor 壓限防爆音；語音軌（`web/voice/*.mp3`，26 句）以
   主音量×語音音量套用，缺檔降級 speechSynthesis→字幕不變。
-- **Voice ducking**：語音播放期間 BGM 自動降至 60%（-40%），結束平滑回復。
+- **Voice ducking**（Phase5 規格化）：語音播放期間 BGM 降至 35%
+  （`DUCK_FACTOR = 0.35`，約 -9dB），下降約 120ms 內到位、恢復約 400ms
+  （`setTargetAtTime` tau 0.04/0.13），refcount 支援重疊語音；程序化 BGM
+  與真實 BGM 音檔同係數。
+- **真實 BGM 音檔自動優先**（Phase5）：把檔案放進 `web/bgm/`（命名見
+  `web/bgm/README.md`：`home`/`scout`/`battle`/`fulltide`/
+  `settlement-win`/`settlement-lose` 的 `.mp3` 優先於 `.ogg`）即循環
+  播放該階段音樂，走音樂音量與 ducking；缺檔回落程序化分層 BGM，
+  只放部分階段也可以。探測背景進行、不阻塞、不報錯，`file://` 亦可。
+- **切換分頁自動靜音**（Phase5）：`visibilitychange` 隱藏時 BGM 淡出
+  並暫停節奏脈衝（真實音檔淡化後 pause），回前景依設定淡入恢復；
+  只影響聲音，不影響遊戲狀態，錯誤靜默容錯。
+- **輕混響＋音高微隨機**（Phase5）：ConvolverNode 程序化 impulse
+  response（~1.8s 衰減噪聲）send bus，提燈/破盾/鐘聲類關鍵音效少量
+  send，建立失敗靜默降級無混響；tone/partials 層音高 ±1.5% 微隨機
+  避免機械重複，勝負終曲等旋律音以 `fixedPitch` 排除不走音。
 - **動態 BGM**（預設關、音量克制）：主畫面稀疏提燈氛圍 → 對戰開局偵察
   （海浪＋提燈＋稀疏鐘聲）→ 中盤交火（第 8 回合起，或損失 ≥6 子/任一
   核心破盾提前，節奏脈衝層加入）→ 滿潮決戰（第 14 回合，入門 18 回合，
@@ -340,7 +355,7 @@ docker compose up -d
 
 | 音效名 | 真實音檔路徑 | 合成配方 |
 |---|---|---|
-| `select` | `web/sfx/select.mp3` 或 `.ogg` | 選棋：提燈玻璃輕觸 |
+| `select` | `web/sfx/select.mp3` 或 `.ogg` | 選棋：金屬輕觸＋提燈玻璃 |
 | `ui-click` | `web/sfx/ui-click.mp3` 或 `.ogg` | UI 點擊：終端機機械鍵 |
 | `ui-confirm` | `web/sfx/ui-confirm.mp3` 或 `.ogg` | UI 確認：機械鍵＋終端機雙音 |
 | `error` | `web/sfx/error.mp3` 或 `.ogg` | 錯誤：終端機低鳴拒絕 |
@@ -352,21 +367,22 @@ docker compose up -d
 | `capture` | `web/sfx/capture.mp3` 或 `.ogg` | 吃子衝擊：重擊＋刃鳴＋碎屑 |
 | `corehit` | `web/sfx/corehit.mp3` 或 `.ogg` | 核心擊破：巨震＋玻璃＋低鳴 |
 | `shieldbreak` | `web/sfx/shieldbreak.mp3` 或 `.ogg` | 破盾：玻璃碎裂（噪聲＋高頻碎片） |
-| `lantern` | `web/sfx/lantern.mp3` 或 `.ogg` | 提燈：玻璃輕響＋火焰氣息 |
+| `lantern` | `web/sfx/lantern.mp3` 或 `.ogg` | 提燈共鳴：玻璃輕響＋火焰氣息＋泛音共鳴 |
 | `pressure` | `web/sfx/pressure.mp3` 或 `.ogg` | 海嗣起手：水壓湧動＋氣泡 |
 | `skill-tribunal` | `web/sfx/skill-tribunal.mp3` 或 `.ogg` | 審判庭技能：鐘聲＋燈火 |
 | `skill-seaborn` | `web/sfx/skill-seaborn.mp3` 或 `.ogg` | 海嗣技能：水壓＋氣泡湧升 |
-| `card` | `web/sfx/card.mp3` 或 `.ogg` | 判令卡：紙面翻動＋終端機確認 |
+| `card` | `web/sfx/card.mp3` 或 `.ogg` | 判令卡：紙聲翻動＋終端機確認 |
 | `trapped-sea` | `web/sfx/trapped-sea.mp3` 或 `.ogg` | 受困（海水）：吞沒＋氣泡下沉 |
 | `trapped-light` | `web/sfx/trapped-light.mp3` 或 `.ogg` | 受困（燈光）：光牢嗡鳴＋玻璃 |
+| `chain` | `web/sfx/chain.mp3` 或 `.ogg` | 受困鎖鏈：金屬環扣收緊 |
 | `tide` | `web/sfx/tide.mp3` 或 `.ogg` | 潮汐推進：浪聲湧上＋泡沫 |
 | `fulltide` | `web/sfx/fulltide.mp3` 或 `.ogg` | 滿潮決戰：低鳴＋遠鐘＋浪湧 |
 | `territory` | `web/sfx/territory.mp3` 或 `.ogg` | 領地波紋：水面漣漪/燈火擴散 |
 | `promotion` | `web/sfx/promotion.mp3` 或 `.ogg` | 升變：鐘聲上揚＋火焰 |
 | `summon` | `web/sfx/summon.mp3` 或 `.ogg` | 召喚：湧現＋泛音 |
 | `rescue` | `web/sfx/rescue.mp3` 或 `.ogg` | 解除受困/護盾恢復：燈火重燃 |
-| `win` | `web/sfx/win.mp3` 或 `.ogg` | 勝利結算：鐘聲琶音＋提燈 |
-| `lose` | `web/sfx/lose.mp3` 或 `.ogg` | 敗北結算：沉鐘＋海潮吞沒 |
+| `win` | `web/sfx/win.mp3` 或 `.ogg` | 勝利終曲：鐘聲琶音＋提燈 |
+| `lose` | `web/sfx/lose.mp3` 或 `.ogg` | 敗北終曲：沉鐘＋海潮吞沒 |
 
 別名：`skill` 依陣營解析為 `skill-tribunal`/`skill-seaborn`，
 `trapped` 依受困方解析為 `trapped-sea`（審判庭踏海水）/
