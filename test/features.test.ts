@@ -3,13 +3,17 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyCard, applyEndTurn, applyLegalMove, applyLegalSkill, applyMove, createGame,
-  legalCards, legalMoves, legalSkills, replay,
+  RULES_VERSION, legalCards, legalMoves, legalSkills, replay,
 } from '../src/engine.ts';
 import type { GameState } from '../src/engine.ts';
 import { aiProfileFor, aiTakeTurn } from '../src/ai.ts';
 import {
-  ACHIEVEMENTS, CAMPAIGN, PUZZLES, dailyChallenge, evaluateAchievements, puzzleComplete,
+  ACHIEVEMENTS, CAMPAIGN, PUZZLES, analyzeGameEvents, campaignStars,
+  dailyChallenge, evaluateAchievements, puzzleComplete,
 } from '../src/content.ts';
+import { WsConnection, MAX_BUFFERED_BYTES } from '../src/ws.ts';
+import { EventEmitter } from 'node:events';
+import { randomUUID } from 'node:crypto';
 import { createApp } from '../src/server.ts';
 
 test('hostile terrain entry pays resource and traps', () => {
@@ -78,7 +82,8 @@ test('judgment cards: hand drawn, card plays instead of skill, replay compatible
   const cards = legalCards(s);
   assert.ok(cards.length > 0, 'cards available in skill phase');
   const before = s.resources.tribunal;
-  const card = cards[0];
+  // Prefer a non-resource card: lantern-oil nets +1 resource by design.
+  const card = cards.find((c) => c.cardId !== 'lantern-oil') || cards[0];
   s = applyCard(s, {
     kind: 'card', cardId: card.cardId,
     targetPieceId: card.targetPieceId || undefined,
@@ -246,5 +251,154 @@ test('room chat over websocket with length/rate limits, spectator cannot chat', 
     assert.equal(chats.length, 2);
     assert.ok(h.messages.some((m) => m.type === 'error'));
     h.ws.close(); g.ws.close();
+  } finally { await ctx.app.close(); }
+});
+
+// ---- regression: per-side attribution, daily system, ws backpressure ----
+test('analyzeGameEvents attributes traps/skills to the causing side only', () => {
+  const puzzle = PUZZLES.find((q) => q.id === 'p06') as typeof PUZZLES[number];
+  const s0 = createGame(puzzle.difficulty, puzzle.options);
+  const pawn = s0.pieces.find((q) => q.side === 'tribunal' && q.type === 'pawn') as NonNullable<typeof s0.pieces[number]>;
+  const queen = s0.pieces.find((q) => q.side === 'tribunal' && q.type === 'queen') as NonNullable<typeof s0.pieces[number]>;
+  const knight = s0.pieces.find((q) => q.side === 'seaborn' && q.type === 'knight') as NonNullable<typeof s0.pieces[number]>;
+  const analysis = analyzeGameEvents(puzzle.difficulty, [
+    { kind: 'move', pieceId: pawn.id, toX: 4, toY: 5 },
+    { kind: 'skill', pieceId: queen.id, targetPieceId: knight.id },
+  ], puzzle.options);
+  assert.equal(analysis.tribunal.skills, 1);
+  assert.equal(analysis.tribunal.trapsInflicted, 1, 'knight pushed into light');
+  assert.equal(analysis.seaborn.skills, 0);
+  assert.equal(analysis.seaborn.trapsInflicted, 0, 'victim side gets no trap credit');
+  assert.equal(campaignStars(analysis.finalState) >= 1, true);
+});
+
+test('ws send backpressure cap closes slow consumers', () => {
+  const socket = new EventEmitter() as any;
+  socket.writableLength = MAX_BUFFERED_BYTES + 1;
+  let writes = 0;
+  socket.write = () => { writes += 1; return true; };
+  socket.end = () => undefined;
+  const ws = new WsConnection(socket);
+  assert.equal(ws.send('hello'), false);
+  assert.equal(ws.alive, false);
+  assert.ok(writes <= 1, 'only the close frame may be written');
+});
+
+test('daily system: wallet, missions, checkin, shop, appearance, codex', async () => {
+  const ctx = await startApp();
+  try {
+    const token = await guest(ctx);
+    assert.equal((await api(ctx, 'GET', '/api/wallet', token)).json.wallet.coins, 0);
+    // Cannot buy before earning; currency has no client grant path.
+    assert.equal((await api(ctx, 'POST', '/api/shop/theme-parchment/purchase', token, {})).status, 402);
+    assert.equal((await api(ctx, 'POST', '/api/shop/nope/purchase', token, {})).status, 404);
+    // Check-in: same-day repeat is idempotent, streak/wallet unchanged.
+    const first = await api(ctx, 'POST', '/api/checkin', token, {});
+    assert.equal(first.json.checkin.checkedInToday, true);
+    assert.equal(first.json.checkin.streak, 1);
+    const again = await api(ctx, 'POST', '/api/checkin', token, {});
+    assert.equal(again.json.alreadyCheckedIn, true);
+    assert.equal(again.json.checkin.total, 1);
+    assert.equal((await api(ctx, 'GET', '/api/wallet', token)).json.wallet.coins, 0,
+      'check-in grants a stamp, not currency (play-earned only)');
+    // Mission claim before completion is rejected.
+    assert.equal((await api(ctx, 'POST', '/api/missions/daily-play-1/claim', token, {})).status, 409);
+    assert.equal((await api(ctx, 'POST', '/api/missions/nope/claim', token, {})).status, 404);
+    // Win puzzle p01: first-clear reward only.
+    const created = await api(ctx, 'POST', '/api/games', token, { content: 'puzzle:p01' });
+    const game = created.json.game;
+    const queen = game.state.pieces.find((q: any) => q.side === 'tribunal' && q.type === 'queen');
+    const done = await api(ctx, 'POST', '/api/games/' + game.id + '/events', token, {
+      seq: game.seq, event: { kind: 'move', pieceId: queen.id, toX: 4, toY: 0 },
+    });
+    assert.equal(done.json.game.status, 'finished');
+    assert.equal(done.json.game.state.phase, 'over');
+    assert.equal(done.json.game.state.winner, 'tribunal');
+    assert.equal(done.json.game.state.endReason, '擊破核心');
+    let wallet = (await api(ctx, 'GET', '/api/wallet', token)).json.wallet;
+    assert.equal(wallet.coins, 30);
+    assert.equal(wallet.shards, 2);
+    // Puzzle win must not grant first-win / speed-win achievements.
+    const achievements = (await api(ctx, 'GET', '/api/achievements', token)).json.achievements;
+    const byId = Object.fromEntries(achievements.map((a: any) => [a.id, a]));
+    assert.ok(byId['puzzle-1'].unlockedAt);
+    assert.equal(byId['first-win'].unlockedAt, null);
+    assert.equal(byId['speed-win'].unlockedAt, null);
+    assert.ok(byId['irene-survives'].unlockedAt, 'tribunal win with Irene alive');
+    // Missions derived from the finished game; claim once only.
+    const missions = (await api(ctx, 'GET', '/api/missions', token)).json.missions;
+    const play = missions.find((m: any) => m.id === 'daily-play-1');
+    assert.equal(play.progress, 1);
+    assert.equal(play.claimable, true);
+    const claimed = await api(ctx, 'POST', '/api/missions/daily-play-1/claim', token, {});
+    assert.equal(claimed.json.wallet.coins, 60);
+    assert.equal((await api(ctx, 'POST', '/api/missions/daily-play-1/claim', token, {})).status, 409);
+    assert.equal((await api(ctx, 'GET', '/api/wallet', token)).json.wallet.coins, 60,
+      'duplicate claim does not double-pay');
+    await api(ctx, 'POST', '/api/missions/daily-win-1/claim', token, {});
+    const achClaim = await api(ctx, 'POST', '/api/achievements/puzzle-1/claim', token, {});
+    assert.equal(achClaim.json.wallet.coins, 130);
+    assert.equal((await api(ctx, 'POST', '/api/achievements/puzzle-1/claim', token, {})).status, 409);
+    assert.equal((await api(ctx, 'POST', '/api/achievements/first-win/claim', token, {})).status, 409);
+    // Shop: buy theme, duplicate rejected, equip owned only, cloud-saved.
+    const bought = await api(ctx, 'POST', '/api/shop/theme-parchment/purchase', token, {});
+    assert.equal(bought.status, 200);
+    assert.equal(bought.json.wallet.coins, 50);
+    assert.equal((await api(ctx, 'POST', '/api/shop/theme-parchment/purchase', token, {})).status, 409);
+    assert.equal((await api(ctx, 'PUT', '/api/appearance', token, { theme: 'theme-deep-sea' })).status, 403);
+    const equipped = await api(ctx, 'PUT', '/api/appearance', token, { theme: 'theme-parchment' });
+    assert.equal(equipped.json.appearance.theme, 'theme-parchment');
+    assert.equal((await api(ctx, 'GET', '/api/appearance', token)).json.appearance.theme, 'theme-parchment');
+    const shop = (await api(ctx, 'GET', '/api/shop', token)).json;
+    assert.ok(shop.items.filter((i: any) => i.kind === 'theme').length >= 3);
+    assert.ok(shop.items.some((i: any) => i.kind === 'linePack' && i.id === 'lines-calm'));
+    // Codex collection progress.
+    const codex = (await api(ctx, 'GET', '/api/codex', token)).json.codex;
+    const themes = codex.categories.find((c: any) => c.id === 'themes');
+    assert.equal(themes.owned, 2);
+    assert.equal(codex.categories.find((c: any) => c.id === 'puzzles').owned, 1);
+    assert.ok(codex.percent > 0 && codex.percent < 1);
+    wallet = (await api(ctx, 'GET', '/api/wallet', token)).json.wallet;
+    assert.ok(wallet.ledger.length >= 4);
+  } finally { await ctx.app.close(); }
+});
+
+test('campaign stars settle once per new star; repeat pays no star reward', async () => {
+  const ctx = await startApp();
+  try {
+    const token = await guest(ctx);
+    const me = await api(ctx, 'GET', '/api/me', token);
+    const insertCampaignWin = async () => {
+      const id = randomUUID();
+      const setup = {
+        pieces: [
+          { side: 'tribunal', type: 'king', x: 4, y: 7 },
+          { side: 'tribunal', type: 'queen', x: 3, y: 1 },
+          { side: 'seaborn', type: 'king', x: 4, y: 0, shield: false },
+        ],
+      };
+      ctx.app.db.prepare(`INSERT INTO games
+        (id, mode, difficulty, rules_version, tribunal_user, seaborn_user, created_at, updated_at, setup_json, content_id)
+        VALUES (?, 'campaign', 'beginner', ?, ?, NULL, ?, ?, ?, 'campaign:c1')`)
+        .run(id, RULES_VERSION, me.json.user.id, Date.now(), Date.now(), JSON.stringify({ setup }));
+      const view = await api(ctx, 'GET', '/api/games/' + id, token);
+      const queen = view.json.game.state.pieces.find((q: any) => q.side === 'tribunal' && q.type === 'queen');
+      return api(ctx, 'POST', '/api/games/' + id + '/events', token, {
+        seq: 0, event: { kind: 'move', pieceId: queen.id, toX: 4, toY: 0 },
+      });
+    };
+    const done = await insertCampaignWin();
+    assert.equal(done.json.game.winnerSide, 'tribunal');
+    const campaign = (await api(ctx, 'GET', '/api/campaign', token)).json.campaign;
+    assert.equal(campaign.stages[0].stars, 3, 'win + fast + Irene alive');
+    assert.equal(campaign.totalStars, 3);
+    assert.equal(campaign.maxStars, 24);
+    const wallet1 = (await api(ctx, 'GET', '/api/wallet', token)).json.wallet;
+    assert.equal(wallet1.coins, 120, '3 stars x 40, short game pays no repeat-win reward');
+    assert.equal(wallet1.shards, 6);
+    await insertCampaignWin();
+    const wallet2 = (await api(ctx, 'GET', '/api/wallet', token)).json.wallet;
+    assert.equal(wallet2.coins, wallet1.coins, 'star reward is not farmable');
+    assert.equal((await api(ctx, 'GET', '/api/campaign', token)).json.campaign.totalStars, 3);
   } finally { await ctx.app.close(); }
 });

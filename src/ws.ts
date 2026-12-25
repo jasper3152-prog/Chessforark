@@ -7,10 +7,15 @@ import type { Socket } from 'node:net';
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_PAYLOAD = 256 * 1024;
+/** Slow-consumer cap: drop the connection instead of buffering unboundedly. */
+export const MAX_BUFFERED_BYTES = 1024 * 1024;
 
 export class WsConnection {
   socket: Socket;
   alive = true;
+  /** Last pong (or any inbound frame) time; server heartbeat kicks stale peers. */
+  lastSeenAt = Date.now();
+  onPong: (() => void) | null = null;
   private buffer: Buffer = Buffer.alloc(0);
   private fragments: Buffer[] = [];
   private fragmentOpcode = 0;
@@ -30,9 +35,20 @@ export class WsConnection {
     if (this.onClose) this.onClose();
   }
 
-  send(text: string): void {
-    if (!this.alive) return;
+  /** Returns false when the peer is gone or too slow (backpressure cap). */
+  send(text: string): boolean {
+    if (!this.alive) return false;
+    if ((this.socket.writableLength || 0) > MAX_BUFFERED_BYTES) {
+      this.close(); // slow consumer: never let one socket grow server memory
+      return false;
+    }
     this.socket.write(encodeFrame(0x1, Buffer.from(text, 'utf8')));
+    return true;
+  }
+
+  ping(): void {
+    if (!this.alive) return;
+    try { this.socket.write(encodeFrame(0x9, Buffer.alloc(0))); } catch { this.close(); }
   }
 
   close(): void {
@@ -48,12 +64,17 @@ export class WsConnection {
       const frame = this.tryParseFrame();
       if (!frame) return;
       const { fin, opcode, payload } = frame;
+      this.lastSeenAt = Date.now();
       if (opcode === 0x8) { this.close(); return; }
       if (opcode === 0x9) { // ping -> pong with same payload
         if (this.alive) this.socket.write(encodeFrame(0xa, payload));
         continue;
       }
-      if (opcode === 0xa) continue; // pong
+      if (opcode === 0xa) { // pong: heartbeat answer
+        this.lastSeenAt = Date.now();
+        if (this.onPong) this.onPong();
+        continue;
+      }
       if (opcode === 0x1 || opcode === 0x2) {
         if (fin) { this.deliver(payload); }
         else { this.fragments = [payload]; this.fragmentOpcode = opcode; }

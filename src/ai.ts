@@ -6,7 +6,7 @@
 import type { CardAction, Difficulty, GameState, Move, PieceType, Side, SkillAction } from './engine.ts';
 import {
   applyEndTurn, applyLegalCard, applyLegalMove, applyLegalSkill, legalCards,
-  legalMoves, legalSkills, otherSide, terrainCounts, willBeTrapped,
+  lateGameRoundFor, legalMoves, legalSkills, otherSide, terrainCounts, willBeTrapped,
 } from './engine.ts';
 
 const VALUES: Record<PieceType, number> = {
@@ -22,7 +22,9 @@ export function evaluate(state: GameState, side: Side): number {
   for (const piece of state.pieces) {
     if (!piece.alive) continue;
     let value = VALUES[piece.type];
-    if (piece.type === 'king' && piece.shield) value += 180;
+    // A shield is roughly a minor piece: breaking one must be worth a tempo,
+    // otherwise the AI rationally trades material forever and games adjudicate.
+    if (piece.type === 'king' && piece.shield) value += 320;
     if (willBeTrapped(state, piece)) value -= VALUES[piece.type] * 0.35;
     if (piece.marked) value -= 40;
     if (piece.cooldown === 0 && piece.type !== 'pawn') value += 8;
@@ -37,19 +39,23 @@ export function evaluate(state: GameState, side: Side): number {
   score += territory * 9;
   score += (state.resources[side] - state.resources[otherSide(side)]) * 26;
   if (state.ireneDefeated) score += side === 'seaborn' ? 60 : -60;
-  // Core pressure: heavy pieces near the enemy core threaten shield/core.
+  // Core pressure: pieces near the enemy core threaten shield/core. Pressure
+  // ramps up as 滿潮決戰 approaches so both AIs position attackers before the
+  // shields dissolve instead of drifting into adjudication.
   const enemyKing = state.pieces.find((q) => q.alive && q.side !== side && q.type === 'king');
   const ownKing = state.pieces.find((q) => q.alive && q.side === side && q.type === 'king');
+  const lateRamp = 1 + Math.min(1.2, Math.max(0, state.round - (lateGameRoundFor(state.difficulty) - 6)) * 0.1);
   for (const piece of state.pieces) {
-    if (!piece.alive || piece.type === 'king' || piece.type === 'pawn') continue;
-    const weight = piece.type === 'queen' ? 26 : piece.type === 'rook' ? 16 : 12;
+    if (!piece.alive || piece.type === 'king') continue;
+    const weight = piece.type === 'queen' ? 40 : piece.type === 'rook' ? 24
+      : piece.type === 'pawn' ? 10 : 18;
     if (piece.side === side && enemyKing) {
       const d = Math.max(Math.abs(piece.x - enemyKing.x), Math.abs(piece.y - enemyKing.y));
-      score += Math.max(0, 5 - d) * weight * (enemyKing.shield ? 0.7 : 1.3);
+      score += Math.max(0, 6 - d) * weight * (enemyKing.shield ? 1.0 : 1.8) * lateRamp;
     }
     if (piece.side !== side && ownKing) {
       const d = Math.max(Math.abs(piece.x - ownKing.x), Math.abs(piece.y - ownKing.y));
-      score -= Math.max(0, 5 - d) * weight * (ownKing.shield ? 0.7 : 1.3);
+      score -= Math.max(0, 6 - d) * weight * (ownKing.shield ? 1.0 : 1.8) * lateRamp;
     }
   }
   return score;
@@ -65,8 +71,13 @@ export interface AiProfile { depth: number; blunder: number; aggression: number;
 export function aiProfileFor(difficulty: Difficulty, side: Side): AiProfile {
   if (side === 'tribunal') return { depth: 2, blunder: 0, aggression: 1, timeLimitMs: 800 };
   switch (difficulty) {
-    case 'beginner': return { depth: 2, blunder: 0.38, aggression: 0.8, timeLimitMs: 600, width: 6 };
-    case 'normal': return { depth: 2, blunder: 0.1, aggression: 1, timeLimitMs: 600 };
+    case 'beginner': return { depth: 2, blunder: 0.30, aggression: 0.8, timeLimitMs: 600, width: 6 };
+    // Normal softened (blunder 0.1->0.17, width 10->8, aggression 1->0.95)
+    // after the end-turn baseline pruning fix: the AI now declines marginal
+    // skills it used to be forced into, which collapsed normal tribunal
+    // win rate to the hard level (35% vs 36% over 100 games). With this
+    // profile normal is back to ~53% over 200 games, gradient restored.
+    case 'normal': return { depth: 2, blunder: 0.17, aggression: 0.95, timeLimitMs: 600, width: 8 };
     case 'hard': return { depth: 2, blunder: 0, aggression: 1.05, timeLimitMs: 900, width: 10 };
     case 'challenge': return { depth: 2, blunder: 0, aggression: 1.25, timeLimitMs: 1200, width: 12 };
   }
@@ -85,10 +96,13 @@ interface Outcome { state: GameState; move: Move; skill: SkillAction | null; car
 /** All pruned full-turn outcomes (move + optional skill/card, or end turn). */
 function turnOutcomes(state: GameState, side: Side, moveLimit: number, seed: number, aggression: number): Outcome[] {
   const moves = legalMoves(state);
+  const kingIds = new Set(state.pieces.filter((p) => p.type === 'king').map((p) => p.id));
   const scored = moves.map((move, i) => {
     const after = applyLegalMove(state, move);
     let quick = evaluate(after, side) + jitter(seed + state.turnIndex, i) * 6;
     if (move.captureId) quick += 12 * aggression;
+    // Attacking the core (shield break or kill) must survive candidate pruning.
+    if (move.captureId && kingIds.has(move.captureId)) quick += 160 * aggression;
     return { move, after, quick };
   }).sort((a, b) => b.quick - a.quick).slice(0, moveLimit);
 
@@ -99,8 +113,9 @@ function turnOutcomes(state: GameState, side: Side, moveLimit: number, seed: num
       continue;
     }
     // End-turn baseline plus the best few skill/card continuations.
+    const endTurnState = applyEndTurn(after);
     const continuations: { state: GameState; skill: SkillAction | null; card: CardAction | null; score: number }[] = [
-      { state: applyEndTurn(after), skill: null, card: null, score: 0 },
+      { state: endTurnState, skill: null, card: null, score: evaluate(endTurnState, side) },
     ];
     for (const skill of legalSkills(after)) {
       const s2 = applyLegalSkill(after, skill);

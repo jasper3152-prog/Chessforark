@@ -93,7 +93,7 @@ export interface SkillAction {
   label: string;
 }
 
-export const RULES_VERSION = '0.2.0';
+export const RULES_VERSION = '0.3.0'; // 0.3: 滿潮決戰 + shield-break rewards
 export const RESOURCE_CAP = 5;
 export const MAX_ROUNDS = 36;
 export const SUMMON_PAWN_CAP = 10;
@@ -103,7 +103,24 @@ export const BALANCE = {
   ireneDefeatResourceLoss: 2,
   tideInterval: 3,
   beginnerTideInterval: 4,
+  /** Resource the attacker gains when breaking a core shield. */
+  shieldBreakResource: 1,
+  /** Breaking a shield also pushes the core's square one step toward the attacker. */
+  shieldBreakTerrainPush: true,
+  /**
+   * 滿潮決戰: from this round on, core shields dissolve permanently and
+   * cannot be restored (skill or card), so drag games end by core kill
+   * instead of adjudication. Set > MAX_ROUNDS to disable.
+   */
+  lateGameRound: 20,
+  /** Beginner gets a later 滿潮決戰: more breathing room, adjudication already rare. */
+  beginnerLateGameRound: 24,
 };
+
+/** Round at which 滿潮決戰 starts for a difficulty. */
+export function lateGameRoundFor(difficulty: Difficulty): number {
+  return difficulty === 'beginner' ? BALANCE.beginnerLateGameRound : BALANCE.lateGameRound;
+}
 
 export const PIECE_NAMES: Record<Side, Record<PieceType, string>> = {
   tribunal: { pawn: '守夜人', knight: '巡海騎士', bishop: '審判官', rook: '燈塔守衛', queen: '艾麗妮', king: '大審判官' },
@@ -114,7 +131,7 @@ export const SKILL_DEFS: Record<Side, Record<PieceType, { name: string; cost: nu
   tribunal: {
     pawn: { name: '結陣', cost: 1, cooldown: 2, desc: '解除一名相鄰友軍的受困' },
     knight: { name: '提燈躍擊', cost: 1, cooldown: 3, desc: '把相鄰一格地板推向燈光' },
-    bishop: { name: '標記判決', cost: 1, cooldown: 3, desc: '標記斜線上一名敵人，被吃時額外得燈火、受困加倍' },
+    bishop: { name: '標記判決', cost: 1, cooldown: 3, desc: '標記斜線上一名敵人（無到期，直到被吃），被吃時額外得燈火、受困加倍' },
     rook: { name: '照亮航道', cost: 1, cooldown: 3, desc: '把直線相鄰一格地板推向燈光' },
     queen: { name: '細劍與手炮', cost: 2, cooldown: 3, desc: '擊退相鄰敵人一格，或與相鄰友軍交換位置' },
     king: { name: '審判結界', cost: 2, cooldown: 3, desc: '解除一名友軍受困，並把其腳下地板推向燈光' },
@@ -125,7 +142,7 @@ export const SKILL_DEFS: Record<Side, Record<PieceType, { name: string; cost: nu
     bishop: { name: '深海牽引', cost: 1, cooldown: 3, desc: '把斜線上一名棋子往海水方向拉一格' },
     rook: { name: '潮汐衝擊', cost: 1, cooldown: 2, desc: '震退相鄰敵人一格' },
     queen: { name: '漲潮產卵', cost: 3, cooldown: 4, desc: '擴張相鄰一格海水，或在相鄰海水空格召喚幼體' },
-    king: { name: '潮汐護盾', cost: 2, cooldown: 5, desc: '恢復核心護盾' },
+    king: { name: '潮汐護盾', cost: 3, cooldown: 6, desc: '恢復核心護盾（滿潮決戰後失效）' },
   },
 };
 
@@ -137,16 +154,16 @@ export const TRAIT_NAMES: Record<TraitId, string> = {
 };
 
 export const CARD_DEFS: { id: string; name: string; desc: string }[] = [
-  { id: 'lantern-oil', name: '燈油補給', desc: '獲得 2 資源' },
+  { id: 'lantern-oil', name: '燈油補給', desc: '獲得 3 資源（成本 2，淨 +1；資源上限 5）' },
   { id: 'bright-verdict', name: '明光判令', desc: '把一格地板推向我方領地' },
   { id: 'rescue-order', name: '救援令', desc: '解除一名友軍受困' },
   { id: 'holy-shield', name: '聖盾護核', desc: '恢復我方核心護盾' },
   { id: 'ebb-order', name: '退潮令', desc: '把一名敵人往其本陣推一格' },
-  { id: 'mark-order', name: '標記令', desc: '標記一名敵人' },
+  { id: 'mark-order', name: '標記令', desc: '標記一名敵人（無到期，直到被吃）' },
   { id: 'reinforcement', name: '增援令', desc: '在我方領地空格召喚一名兵（上限 10）' },
   { id: 'cooldown-reset', name: '冷卻重置', desc: '我方全體技能冷卻歸零' },
   { id: 'steal-resource', name: '奪燈竊潮', desc: '從對手奪取 1 資源' },
-  { id: 'bind-verdict', name: '束縛判令', desc: '使一名敵人下回合受困' },
+  { id: 'bind-verdict', name: '束縛判令', desc: '使一名站在敵對地板的敵人（非核心）下回合受困，走受困免疫流程' },
   { id: 'swap-order', name: '移形換位', desc: '一名友軍與我方核心交換位置' },
   { id: 'tide-reroute', name: '潮汐改道', desc: '把一格與左右相鄰格推向我方領地' },
 ];
@@ -248,6 +265,10 @@ export function createGame(difficulty: Difficulty = 'normal', options: GameOptio
     });
   }
   if (setup?.terrainCells) for (const c of setup.terrainCells) terrain[c.y][c.x] = c.terrain;
+  // A setup that starts in 滿潮決戰 starts with shields already dissolved.
+  if ((setup?.round ?? 1) >= lateGameRoundFor(difficulty)) {
+    for (const piece of finalPieces) if (piece.type === 'king') piece.shield = false;
+  }
   return {
     version: RULES_VERSION,
     difficulty,
@@ -259,7 +280,7 @@ export function createGame(difficulty: Difficulty = 'normal', options: GameOptio
     terrain,
     resources: {
       tribunal: setup?.resources?.tribunal ?? 3,
-      seaborn: setup?.resources?.seaborn ?? (difficulty === 'challenge' ? 3 : difficulty === 'beginner' ? 1 : 2),
+      seaborn: setup?.resources?.seaborn ?? (difficulty === 'challenge' ? 3 : 2),
     },
     winner: null,
     endReason: null,
@@ -373,7 +394,14 @@ export function legalMoves(state: GameState, side: Side = state.turn): Move[] {
       // Seaborn hunter passive 嗜血連跳: after a capture it may step one more
       // square to an empty cell (never a second capture). Offered as variants.
       if (side === 'seaborn') {
-        const captures = moves.filter((m) => m.pieceId === piece.id && m.captureId);
+        // Attacking the core never chain-steps: a shield break leaves the
+        // hunter in place and a core kill ends the game, so no landing
+        // square needs to be chosen for either.
+        const captures = moves.filter((m) => {
+          if (m.pieceId !== piece.id || !m.captureId) return false;
+          const victim = getPiece(state, m.captureId);
+          return !!victim && victim.type !== 'king';
+        });
         for (const cap of captures) {
           for (const [dx, dy] of KING_DELTAS) {
             const x = cap.toX + dx;
@@ -430,7 +458,7 @@ export function shiftTerrain(state: GameState, x: number, y: number, side: Side)
   if (next === idx) return false;
   state.terrain[y][x] = order[next];
   const occupant = pieceAt(state, x, y);
-  if (occupant) maybeTrap(state, occupant, false);
+  if (occupant) maybeTrap(state, occupant, false, 'covered');
   return true;
 }
 
@@ -439,10 +467,40 @@ function adjacentAllies(state: GameState, piece: Piece): Piece[] {
     Math.abs(p.x - piece.x) <= 1 && Math.abs(p.y - piece.y) <= 1);
 }
 
+/**
+ * How a trap was triggered, which decides which own turn is skipped:
+ * - 'entry': the piece was displaced onto hostile terrain during its own
+ *   side's turn (moved, castled, swapped, skill-stepped). It is trapped
+ *   immediately for the rest of that turn's skill phase and skips its next
+ *   full own turn: exactly one full turn lost.
+ * - 'covered': terrain shifted onto a stationary piece (skill, card, or
+ *   the tide/lantern advance at the turn boundary). It skips its next own
+ *   turn that has not started yet. The tide resolves after the turn has
+ *   flipped, so a tribunal piece covered by sea at the boundary is trapped
+ *   for the tribunal turn that is about to start — not that turn plus the
+ *   next one. Sea and light advances are symmetric: one full turn lost.
+ */
+export type TrapCause = 'entry' | 'covered';
+
 /** Apply hostile-terrain trap to a piece standing on it. Returns true if trapped. */
-export function maybeTrap(state: GameState, piece: Piece, doubleDuration: boolean): boolean {
+export function maybeTrap(
+  state: GameState, piece: Piece, doubleDuration: boolean, cause: TrapCause = 'entry',
+): boolean {
   if (!piece.alive) return false;
   if (state.terrain[piece.y][piece.x] !== hostileTerrain(piece.side)) return false;
+  return applyTrap(state, piece, doubleDuration, cause);
+}
+
+/**
+ * Trap a piece regardless of the terrain under it (束縛判令), through the
+ * same immunity flow as terrain traps: brave trait, guardian ally and the
+ * tribunal pawn 結陣 formation each negate one trap; a marked piece's trap
+ * lasts two full own turns instead of one. Returns true if trapped.
+ */
+export function applyTrap(
+  state: GameState, piece: Piece, doubleDuration: boolean, cause: TrapCause = 'entry',
+): boolean {
+  if (!piece.alive) return false;
   if (willBeTrapped(state, piece)) return true; // no stacking
   // Negations: brave trait, guardian ally, tribunal pawn 結陣 formation.
   if (piece.trait === 'brave' && !piece.traitUsed) { piece.traitUsed = true; return false; }
@@ -452,7 +510,11 @@ export function maybeTrap(state: GameState, piece: Piece, doubleDuration: boolea
     piece.traitUsed = true;
     return false;
   }
-  const firstSkip = piece.side === state.turn ? state.turnIndex + 2 : state.turnIndex + 1;
+  const firstSkip = piece.side !== state.turn
+    ? state.turnIndex + 1 // opponent's turn: skip the upcoming own turn
+    : cause === 'covered' && state.phase === 'move'
+      ? state.turnIndex // covered at the boundary: skip the turn about to start
+      : state.turnIndex + 2; // entered during own turn: skill phase + next full turn
   piece.trappedUntil = doubleDuration || piece.marked ? firstSkip + 2 : firstSkip;
   state.stats.trapped += 1;
   return true;
@@ -486,9 +548,14 @@ function executeMove(state: GameState, move: Move, event: Extract<GameEvent, { k
   const target = move.captureId ? getPiece(next, move.captureId) : null;
 
   // Core shield: attacking a shielded core breaks the shield, attacker stays.
+  // The break pays resource and pushes the core's square toward the attacker,
+  // so a shield break is real progress (and may trap a core caught off home
+  // terrain) instead of a free tempo for the defender.
   if (target && target.type === 'king' && target.shield) {
     target.shield = false;
     piece.hasMoved = true;
+    gainResource(next, piece.side, BALANCE.shieldBreakResource);
+    if (BALANCE.shieldBreakTerrainPush) shiftTerrain(next, target.x, target.y, piece.side);
     next.phase = 'skill';
     next.log.push(event);
     return next;
@@ -528,7 +595,13 @@ function executeMove(state: GameState, move: Move, event: Extract<GameEvent, { k
   if (move.castle) {
     const homeY = piece.side === 'tribunal' ? 7 : 0;
     const rook = pieceAt(next, move.castle === 'king' ? 7 : 0, homeY);
-    if (rook) { rook.x = move.castle === 'king' ? 5 : 3; rook.hasMoved = true; }
+    if (rook) {
+      rook.x = move.castle === 'king' ? 5 : 3;
+      rook.hasMoved = true;
+      // The rook is displaced just like the king: landing on hostile
+      // terrain traps it (skill phase + next full own turn).
+      maybeTrap(next, rook, false);
+    }
   }
   if (move.promoteTo) {
     piece.type = move.promoteTo;
@@ -667,13 +740,14 @@ export function legalSkills(state: GameState): SkillAction[] {
       for (const [dx, dy] of KING_DELTAS) {
         const x = piece.x + dx; const y = piece.y + dy;
         if (!inBoard(x, y)) continue;
-        if (!pieceAt(state, x, y) && state.terrain[y][x] === 'sea' &&
+        // Never summon a pawn on its last rank (y=7): it could never move.
+        if (!pieceAt(state, x, y) && state.terrain[y][x] === 'sea' && y !== 7 &&
           state.pieces.filter((p) => p.alive && p.side === 'seaborn' && p.type === 'pawn').length < SUMMON_PAWN_CAP)
           add(null, x, y, '潮母漲潮產卵於 ' + x + ',' + y);
         else if (state.terrain[y][x] !== 'sea') add(null, x, y, '潮母漲潮擴張 ' + x + ',' + y);
       }
     } else if (side === 'seaborn' && piece.type === 'king') {
-      if (!piece.shield) add(piece.id, null, null, '深海之心恢復潮汐護盾');
+      if (!piece.shield && !isLateGame(state)) add(piece.id, null, null, '深海之心恢復潮汐護盾');
     }
   }
   return actions;
@@ -779,12 +853,12 @@ export function legalCards(state: GameState): CardAction[] {
     const add = (targetPieceId: string | null, targetX: number | null, targetY: number | null, label: string): void => {
       actions.push({ cardId, cardName: def.name, targetPieceId, targetX, targetY, label: def.name + '：' + label });
     };
-    if (cardId === 'lantern-oil') add(null, null, null, '獲得 2 資源');
+    if (cardId === 'lantern-oil') add(null, null, null, '獲得 3 資源（成本 2，淨 +1）');
     else if (cardId === 'cooldown-reset') add(null, null, null, '全體冷卻歸零');
     else if (cardId === 'steal-resource') { if (state.resources[otherSide(side)] > 0) add(null, null, null, '奪取 1 資源'); }
     else if (cardId === 'holy-shield') {
       const king = state.pieces.find((q) => q.alive && q.side === side && q.type === 'king');
-      if (king && !king.shield) add(null, null, null, '恢復核心護盾');
+      if (king && !king.shield && !isLateGame(state)) add(null, null, null, '恢復核心護盾');
     } else if (cardId === 'bright-verdict' || cardId === 'tide-reroute') {
       for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
         if (state.terrain[y][x] === own) continue;
@@ -794,9 +868,12 @@ export function legalCards(state: GameState): CardAction[] {
     } else if (cardId === 'reinforcement') {
       const pawns = state.pieces.filter((q) => q.alive && q.side === side && q.type === 'pawn').length;
       if (pawns < SUMMON_PAWN_CAP) {
+        // Never summon a pawn on its last rank (tribunal y=0, seaborn y=7):
+        // it could never move again.
+        const lastY = side === 'tribunal' ? 0 : 7;
         for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
           const nearAlly = state.pieces.some((q) => q.alive && q.side === side && Math.abs(q.x - x) <= 1 && Math.abs(q.y - y) <= 1);
-          if (state.terrain[y][x] === own && !pieceAt(state, x, y) && nearAlly) add(null, x, y, '召喚於 ' + x + ',' + y);
+          if (y !== lastY && state.terrain[y][x] === own && !pieceAt(state, x, y) && nearAlly) add(null, x, y, '召喚於 ' + x + ',' + y);
         }
       }
     } else if (cardId === 'rescue-order') {
@@ -850,7 +927,7 @@ function executeCard(state: GameState, action: CardAction, event: Extract<GameEv
   next.stats.cards += 1;
   next.resources[side] -= CARD_COST;
   next.hand = [];
-  if (action.cardId === 'lantern-oil') gainResource(next, side, 2);
+  if (action.cardId === 'lantern-oil') gainResource(next, side, 3); // cost 2, net +1 (cap 5)
   else if (action.cardId === 'cooldown-reset') {
     for (const q of next.pieces) if (q.side === side) q.cooldown = 0;
   } else if (action.cardId === 'steal-resource') {
@@ -872,8 +949,9 @@ function executeCard(state: GameState, action: CardAction, event: Extract<GameEv
   } else if (action.cardId === 'rescue-order' && target) target.trappedUntil = -1;
   else if (action.cardId === 'mark-order' && target) target.marked = true;
   else if (action.cardId === 'bind-verdict' && target) {
-    target.trappedUntil = side === target.side ? next.turnIndex : next.turnIndex + 1;
-    next.stats.trapped += 1;
+    // Same immunity flow as terrain traps (brave / guardian / 結陣 negate,
+    // marked doubles); the card can be spent negating an immunity instead.
+    applyTrap(next, target, false);
   } else if (action.cardId === 'ebb-order' && target) {
     pushPiece(next, target, 0, side === 'tribunal' ? -1 : 1);
   } else if (action.cardId === 'swap-order' && target) {
@@ -897,6 +975,11 @@ export function adjudicationScore(state: GameState, side: Side): number {
   const counts = terrainCounts(state);
   const territory = side === 'tribunal' ? counts.light - counts.sea : counts.sea - counts.light;
   return material + territory * 0.5 + (state.resources[side] - state.resources[otherSide(side)]) * 0.25;
+}
+
+/** 滿潮決戰 phase: shields dissolved, no restoration. */
+export function isLateGame(state: GameState): boolean {
+  return state.round >= lateGameRoundFor(state.difficulty);
 }
 
 function tideInterval(state: GameState): number {
@@ -932,6 +1015,10 @@ function endTurnInternal(state: GameState): GameState {
       next.pendingTide = null;
     }
     next.round += 1;
+    // 滿潮決戰: shields dissolve for good; the endgame is decided by core kill.
+    if (isLateGame(next)) {
+      for (const piece of next.pieces) if (piece.type === 'king') piece.shield = false;
+    }
     if (next.round > MAX_ROUNDS && !next.winner) {
       const score = adjudicationScore(next, 'tribunal');
       next.winner = score > 0 ? 'tribunal' : score < 0 ? 'seaborn' : null;
