@@ -220,6 +220,7 @@ function applySettingsUI(): void {
   setChecked('set-hints', settings.hints); setChecked('set-hints2', settings.hints);
   setChecked('set-lines', settings.lines); setChecked('set-lines2', settings.lines);
   setChecked('set-anim', settings.anim); setChecked('set-anim2', settings.anim);
+  setChecked('set-ghost', settings.ghostConfirm !== false); setChecked('set-ghost2', settings.ghostConfirm !== false);
   setChecked('set-voice', settings.voice);
   setChecked('set-subtitle', settings.subtitle);
   setChecked('set-music', settings.music);

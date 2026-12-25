@@ -167,6 +167,19 @@ function hudCenter(): HTMLElement {
     : '滿潮決戰進行中：護盾消散，擊破核心';
   countdown.appendChild(cdText);
   countdown.appendChild(keywordButton('滿潮'));
+  // Full-tide countdown progress bar (round -> lateGameRound, BALANCE-driven).
+  const bar = document.createElement('div');
+  bar.className = 'thud-tide-bar';
+  bar.setAttribute('role', 'progressbar');
+  bar.setAttribute('aria-label', '滿潮決戰倒數進度');
+  const pct = Math.max(0, Math.min(100, Math.round(state.round / late * 100)));
+  bar.dataset.pct = String(pct);
+  bar.setAttribute('aria-valuenow', String(pct));
+  const fill = document.createElement('i');
+  fill.className = 'thud-tide-fill';
+  if (fill.style && typeof fill.style.setProperty === 'function') fill.style.setProperty('width', pct + '%');
+  bar.appendChild(fill);
+  countdown.appendChild(bar);
   center.appendChild(countdown);
   return center;
 }
@@ -215,6 +228,13 @@ function hudTugBar(): HTMLElement {
   const meta = document.createElement('div');
   meta.className = 'thud-tug-meta';
   const modeLabel = mode === 'offline' ? '離線單人' : mode === 'cloud' ? '雲端存檔' : '連線房間 ' + roomCode;
+  if (state.pendingTide) {
+    const tideIcon = document.createElement('span');
+    tideIcon.className = 'thud-tide-icon ' + state.pendingTide.side;
+    tideIcon.innerHTML = hudIconSvg(state.pendingTide.side === 'tribunal' ? 'lantern' : 'wave');
+    tideIcon.setAttribute('aria-hidden', 'true');
+    meta.appendChild(tideIcon);
+  }
   const metaText = document.createElement('span');
   metaText.textContent = modeLabel
     + (state.pendingTide

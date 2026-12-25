@@ -184,6 +184,8 @@ if (!tug || tug.dataset.light !== '16' || tug.dataset.sea !== '16' || tug.datase
   throw new Error('territory tug bar counts wrong: ' + JSON.stringify(tug && tug.dataset));
 }
 if (hudHas('thud-tug-frontier').length !== 2) throw new Error('tug bar frontier markers missing');
+const tideBar = hudHas('thud-tide-bar')[0];
+if (!tideBar || tideBar.dataset.pct !== '7') throw new Error('full-tide countdown progress bar missing/wrong pct: ' + (tideBar && tideBar.dataset.pct));
 if (!byId['tactical-hud'].textContent.includes('距滿潮決戰 13 回合')) throw new Error('full-tide countdown missing: ' + byId['tactical-hud'].textContent);
 if (!byId['tactical-hud'].textContent.includes('第 14 回合護盾消散')) throw new Error('countdown shield-dissolve note missing');
 if ((byId['tactical-hud'].textContent.match(/核心護盾尚存/g) || []).length !== 2) throw new Error('both core shields should show intact');
@@ -235,6 +237,7 @@ if (!byId['conn-dot'].className.includes('offline')) {
 }
 if (!byId['result-banner'].hidden) throw new Error('result banner should start hidden');
 if (byId['set-sound'].checked !== false) throw new Error('sound toggle must default to off');
+if (byId['set-ghost'].checked !== true) throw new Error('ghost preview confirm must default on');
 // Skills panel shows a friendly empty state before the skill phase.
 if (!byId.skills.textContent.includes('技能')) {
   throw new Error('skills empty state missing: ' + byId.skills.textContent);
@@ -270,7 +273,20 @@ board.children[5 * 8 + 4].dispatchEvent({ type: 'focus' });
 if (!pvWalk(board.children[5 * 8 + 4]).some((n) => (n.className || '').includes('pv-ghost'))) {
   throw new Error('focus preview ghost missing');
 }
+// Phase 2 ghost preview confirm (default on): first click only previews,
+// state untouched, confirm button executes; resource/skill outlook shown.
 board.children[4 * 8 + 4].click();
+if (byId['tactical-preview'].dataset.pvKind !== 'move') throw new Error('ghost preview should arm on first click');
+if (byId.log.textContent.includes('可由任一友軍放一次技能')) throw new Error('ghost preview must not execute the move');
+for (const needle of ['移動後技能', '確認移動']) {
+  if (!byId['tactical-preview'].textContent.includes(needle)) throw new Error('ghost preview panel missing: ' + needle);
+}
+if (!pvWalk(board.children[4 * 8 + 4]).some((n) => (n.className || '').includes('pv-ghost'))) {
+  throw new Error('ghost piece missing at armed destination');
+}
+const confirmBtn = pvWalk(byId['tactical-preview']).find((n) => (n.className || '').includes('pv-confirm'));
+if (!confirmBtn) throw new Error('ghost confirm button missing');
+confirmBtn.click();
 if (byId['tactical-preview'].dataset.pvKind === 'move') throw new Error('stale move preview must not survive the move');
 if (!byId.log.textContent.includes('可由任一友軍放一次技能')) {
   throw new Error('after move, skill phase not reached: ' + byId.log.textContent);
@@ -355,7 +371,7 @@ for (const cell of board.children) {
   if (!(cell.getAttribute('aria-label') || '').includes('可選取')) continue;
   cell.click();
   const dest = board.children.find((c) => c.classList.contains('legal') || c.classList.contains('capture'));
-  if (dest) { dest.click(); seqMoved = true; break; }
+  if (dest) { dest.click(); dest.click(); seqMoved = true; break; } // ghost preview: second click same cell confirms
 }
 if (!seqMoved) throw new Error('fx-off sequencer test could not move');
 if (seqOverlay.dataset.seqMode !== 'instant') {
@@ -649,7 +665,7 @@ console.log('web smoke ok: board=64 cells, move+skill-phase+end-turn+AI response
 console.log('a11y ok: aria-labels, roving tabindex + arrow keys, coordinates, conn indicator, sound default off');
 // 階段 D structure: pure preview core + DOM overlay + tactical HUD + keywords.
 for (const needle of ['buildMovePreview', 'buildSkillPreview', 'buildCardPreview', 'previewThreatsAfter',
-  'applyMove(before', 'applySkill(before', 'applyCard(before', '免疫抵消', '反吃威脅', '最終落點',
+  'applyLegalMove(before', 'applySkill(before', 'applyCard(before', '免疫抵消', '反吃威脅', '最終落點',
   'hoverCellPreview', 'leaveCellPreview', 'armPendingMove', 'confirmPendingMove', 'applyPreviewOverlay',
   'renderPreviewPanel', 'pvSkillSummary', 'pvCardSummary', 'renderTacticalHud', 'KEYWORD_DEFS',
   'keywordButton', 'hudTugBar', '距滿潮決戰', '核心護盾尚存']) {

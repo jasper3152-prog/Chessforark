@@ -424,6 +424,8 @@ test('preview (a): stepping into hostile terrain predicts trap + resource, state
   assert.equal(pv.traps[0].outcome, 'trapped');
   assert.ok(pvChips(pv).includes('受困：守夜人 落入海水 e5'));
   assert.ok(pvChips(pv).includes('燈火 1→2（+1）'));
+  assert.ok(pvChips(pv).includes('+1 燈火（踏入敵對地板）'), 'resource reason named');
+  assert.ok(pvChips(pv).includes('技能封印'), 'trapped mover skill seal previewed');
   assert.ok(pvChips(pv).includes('最終落點'));
   assert.equal(JSON.stringify(s), snapshot, 'preview must not mutate real state');
 });

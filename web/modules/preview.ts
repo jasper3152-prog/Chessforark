@@ -8,6 +8,7 @@
 let hoverPreview: TacticalPreview | null = null;
 let hoverPreviewKey = '';
 let pendingMoveCell: { x: number; y: number } | null = null;
+let pvConfirmBypass = false; // confirm button/Enter executes without re-arming
 let pvTouchAt = 0;
 let pvLastComputeAt = 0;
 let pvHoverTimer: unknown = null;
@@ -144,6 +145,7 @@ function confirmPendingMove(): void {
   const { x, y } = pendingMoveCell;
   pendingMoveCell = null;
   pvTouchAt = 0;
+  pvConfirmBypass = true;
   focusPos = { x, y };
   pendingFocus = true;
   onCell(x, y);

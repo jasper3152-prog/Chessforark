@@ -6,7 +6,7 @@
 // layer (web/modules/preview.ts) renders ghosts/arrows/badges from this
 // data, and unit tests import this file directly with setup scenarios.
 import {
-  CARD_COST, CARD_DEFS, PIECE_NAMES, SKILL_DEFS, applyCard, applyMove, applySkill,
+  BALANCE, CARD_COST, CARD_DEFS, PIECE_NAMES, RESOURCE_CAP, SKILL_DEFS, applyCard, applyLegalMove, applySkill,
   getPiece, hostileTerrain, lateGameRoundFor, legalCards, legalMoves, legalSkills,
   otherSide, willBeTrapped,
 } from './engine.ts';
@@ -348,11 +348,8 @@ export function buildMovePreview(before: GameState, moves: Move[]): TacticalPrev
   if (!piece) return null;
   let after: GameState;
   try {
-    after = applyMove(before, {
-      kind: 'move', pieceId: primary.pieceId, toX: primary.toX, toY: primary.toY,
-      promoteTo: primary.promoteTo || undefined,
-      extraToX: primary.extraToX ?? undefined, extraToY: primary.extraToY ?? undefined,
-    });
+    // Ghost trial via the engine's pure applyLegalMove: real state untouched.
+    after = applyLegalMove(before, primary);
   } catch { return null; }
   const lines = ['反吃評估：假設你放完技能或直接結束回合，算敵方下回合的移動吃子（不含敵方技能推/拉）。'];
   const rangeCells: { x: number; y: number }[] = [];
@@ -374,6 +371,40 @@ export function buildMovePreview(before: GameState, moves: Move[]): TacticalPrev
   const diff = pvDiff(before, after, {
     actorSide: piece.side, actorId: piece.id, targetId: primary.captureId, threatLine: lines[0],
   });
+  // Resource-change reasons, attributed from the before/after diff only.
+  const resName = piece.side === 'tribunal' ? '燈火' : '潮力';
+  const reasons: string[] = [];
+  const afterPiece = getPiece(after, piece.id);
+  if (victim && victim.type === 'king' && victim.shield) reasons.push('+' + BALANCE.shieldBreakResource + ' ' + resName + '（破盾）');
+  else if (victim) {
+    reasons.push('+1 ' + resName + '（吃子）');
+    if (victim.marked) reasons.push('+1 ' + resName + '（標記）');
+    if (piece.trait === 'keen') reasons.push('+1 ' + resName + '（敏銳）');
+  }
+  if (primary.promoteTo) reasons.push('+1 ' + resName + '（升變）');
+  if (afterPiece && after.terrain[afterPiece.y][afterPiece.x] === hostileTerrain(piece.side)
+    && !(victim && victim.type === 'king' && victim.shield)) {
+    reasons.push('+' + BALANCE.hostileEntryResource + ' ' + resName + '（踏入敵對地板）');
+  }
+  if (reasons.length) {
+    const capped = before.resources[piece.side] >= RESOURCE_CAP;
+    diff.chips.push({ cls: 'pv-chip-resource', text: '資源變化：' + reasons.join('、')
+      + (capped ? '（已達上限 ' + RESOURCE_CAP + '，超出不計）' : '') });
+  }
+  // Skill-phase outlook after this move: available skills or trap seal.
+  if (after.phase === 'skill' && !after.winner) {
+    const skills = legalSkills(after);
+    const moverTrapped = !!afterPiece && willBeTrapped(after, afterPiece);
+    if (moverTrapped) {
+      diff.chips.push({ cls: 'pv-chip-trap', text: '技能封印：' + pvName(piece) + ' 受困，本回合不能放技能'
+        + (skills.length ? '；其他友軍仍可放 ' + skills.length + ' 個技能' : '；無其他友軍可放技能，將直接結束回合') });
+    } else if (skills.length) {
+      const names = [...new Set(skills.map((s) => SKILL_DEFS[piece.side][(getPiece(after, s.pieceId) as Piece).type].name))];
+      diff.chips.push({ cls: 'pv-chip-safe', text: '移動後技能可用：' + skills.length + ' 個（' + names.join('／') + '），任一友軍可放一次' });
+    } else {
+      diff.chips.push({ cls: 'pv-chip-warn', text: '移動後無技能可用（資源/冷卻不足），將結束回合' });
+    }
+  }
   return pvFinish('move', title, lines, diff, rangeCells, { x: primary.toX, y: primary.toY });
 }
 

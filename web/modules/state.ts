@@ -52,6 +52,7 @@ let settings = {
   hints: true, lines: true, anim: true,
   voice: false, subtitle: true, masterVol: 80, voiceVol: 80, sfxVol: 70,
   music: false, musicVol: 40, view25: true, ambience: true, reduced: false,
+  ghostConfirm: true,
   theme: 'terminal', linePack: 'lines-default', userViewChoice: false, fxLevel: 'high', fxUserChoice: false,
 };
 let winnerSide: Side | null = null; // server winner (resign may not set state.winner)

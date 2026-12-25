@@ -2401,11 +2401,8 @@ function buildMovePreview(before           , moves        )                     
   if (!piece) return null;
   let after           ;
   try {
-    after = applyMove(before, {
-      kind: 'move', pieceId: primary.pieceId, toX: primary.toX, toY: primary.toY,
-      promoteTo: primary.promoteTo || undefined,
-      extraToX: primary.extraToX ?? undefined, extraToY: primary.extraToY ?? undefined,
-    });
+    // Ghost trial via the engine's pure applyLegalMove: real state untouched.
+    after = applyLegalMove(before, primary);
   } catch { return null; }
   const lines = ['反吃評估：假設你放完技能或直接結束回合，算敵方下回合的移動吃子（不含敵方技能推/拉）。'];
   const rangeCells                             = [];
@@ -2427,6 +2424,40 @@ function buildMovePreview(before           , moves        )                     
   const diff = pvDiff(before, after, {
     actorSide: piece.side, actorId: piece.id, targetId: primary.captureId, threatLine: lines[0],
   });
+  // Resource-change reasons, attributed from the before/after diff only.
+  const resName = piece.side === 'tribunal' ? '燈火' : '潮力';
+  const reasons           = [];
+  const afterPiece = getPiece(after, piece.id);
+  if (victim && victim.type === 'king' && victim.shield) reasons.push('+' + BALANCE.shieldBreakResource + ' ' + resName + '（破盾）');
+  else if (victim) {
+    reasons.push('+1 ' + resName + '（吃子）');
+    if (victim.marked) reasons.push('+1 ' + resName + '（標記）');
+    if (piece.trait === 'keen') reasons.push('+1 ' + resName + '（敏銳）');
+  }
+  if (primary.promoteTo) reasons.push('+1 ' + resName + '（升變）');
+  if (afterPiece && after.terrain[afterPiece.y][afterPiece.x] === hostileTerrain(piece.side)
+    && !(victim && victim.type === 'king' && victim.shield)) {
+    reasons.push('+' + BALANCE.hostileEntryResource + ' ' + resName + '（踏入敵對地板）');
+  }
+  if (reasons.length) {
+    const capped = before.resources[piece.side] >= RESOURCE_CAP;
+    diff.chips.push({ cls: 'pv-chip-resource', text: '資源變化：' + reasons.join('、')
+      + (capped ? '（已達上限 ' + RESOURCE_CAP + '，超出不計）' : '') });
+  }
+  // Skill-phase outlook after this move: available skills or trap seal.
+  if (after.phase === 'skill' && !after.winner) {
+    const skills = legalSkills(after);
+    const moverTrapped = !!afterPiece && willBeTrapped(after, afterPiece);
+    if (moverTrapped) {
+      diff.chips.push({ cls: 'pv-chip-trap', text: '技能封印：' + pvName(piece) + ' 受困，本回合不能放技能'
+        + (skills.length ? '；其他友軍仍可放 ' + skills.length + ' 個技能' : '；無其他友軍可放技能，將直接結束回合') });
+    } else if (skills.length) {
+      const names = [...new Set(skills.map((s) => SKILL_DEFS[piece.side][(getPiece(after, s.pieceId)         ).type].name))];
+      diff.chips.push({ cls: 'pv-chip-safe', text: '移動後技能可用：' + skills.length + ' 個（' + names.join('／') + '），任一友軍可放一次' });
+    } else {
+      diff.chips.push({ cls: 'pv-chip-warn', text: '移動後無技能可用（資源/冷卻不足），將結束回合' });
+    }
+  }
   return pvFinish('move', title, lines, diff, rangeCells, { x: primary.toX, y: primary.toY });
 }
 
@@ -2562,6 +2593,7 @@ let settings = {
   hints: true, lines: true, anim: true,
   voice: false, subtitle: true, masterVol: 80, voiceVol: 80, sfxVol: 70,
   music: false, musicVol: 40, view25: true, ambience: true, reduced: false,
+  ghostConfirm: true,
   theme: 'terminal', linePack: 'lines-default', userViewChoice: false, fxLevel: 'high', fxUserChoice: false,
 };
 let winnerSide              = null; // server winner (resign may not set state.winner)
@@ -5589,13 +5621,15 @@ function onCell(x        , y        )       {
   if (selected) {
     const options = legalMoves(state).filter((m) => m.pieceId === selected && m.toX === x && m.toY === y);
     if (options.length) {
-      // Touch has no hover: first tap arms the zero-guess preview,
-      // second tap on the same square (or the confirm button) executes.
-      if (pvIsTouchClick() && !(pendingMoveCell && pendingMoveCell.x === x && pendingMoveCell.y === y)) {
+      // Ghost preview confirm (default on, all inputs): first click arms
+      // the zero-guess preview, second click on the same square (or the
+      // confirm button / Enter) executes. Setting off = one-click move.
+      if (settings.ghostConfirm !== false && !pvConfirmBypass && !(pendingMoveCell && pendingMoveCell.x === x && pendingMoveCell.y === y)) {
         armPendingMove(x, y);
         return;
       }
       pendingMoveCell = null;
+      pvConfirmBypass = false;
       const doMove = (move      )       => {
         message = describeMove(move) + '。可由任一友軍放一次技能。';
         fxPieceId = move.pieceId; fxState = move.captureId ? 'attack' : 'move';
@@ -5663,7 +5697,7 @@ function onCell(x        , y        )       {
     }
   }
   if (piece && piece.side === mySide && !isTrapped(state, piece)) {
-    clearHoverPreview();
+    clearHoverPreview(); // clicking another piece cancels ghost preview
     selected = piece.id;
     commandPieceId = piece.id; commandCollapsed = false; previewSkill = null; previewCard = null; commandRenderKey = '';
     message = PIECE_NAMES[mySide][piece.type] + '｜' + TRAIT_NAMES[piece.trait] + '。點亮起的格子移動。';
@@ -5675,6 +5709,7 @@ function onCell(x        , y        )       {
     commandPieceId = piece.id; commandCollapsed = false; commandRenderKey = '';
     playSound('error');
   } else if (selected) {
+    clearHoverPreview(); // clicking blank/illegal square cancels ghost preview
     selected = null; commandPieceId = null; commandRenderKey = '';
     message = '那格不能移動，已取消選取。重新選一顆' + sideLabel(mySide) + '棋子。';
     playSound('error');
@@ -6451,7 +6486,7 @@ el('undo')?.addEventListener('click', async () => {
     } catch (err) { message = '悔棋失敗：' + (err         ).message; render(); }
   }
 });
-for (const [id, key] of [['set-hints', 'hints'], ['set-lines', 'lines'], ['set-anim', 'anim']]         ) {
+for (const [id, key] of [['set-hints', 'hints'], ['set-lines', 'lines'], ['set-anim', 'anim'], ['set-ghost', 'ghostConfirm'], ['set-ghost2', 'ghostConfirm']]         ) {
   el(id)?.addEventListener('change', () => {
     const input = el(id)                    ;
     settings = { ...settings, [key]: input.checked };
@@ -6708,6 +6743,7 @@ function applySettingsUI()       {
   setChecked('set-hints', settings.hints); setChecked('set-hints2', settings.hints);
   setChecked('set-lines', settings.lines); setChecked('set-lines2', settings.lines);
   setChecked('set-anim', settings.anim); setChecked('set-anim2', settings.anim);
+  setChecked('set-ghost', settings.ghostConfirm !== false); setChecked('set-ghost2', settings.ghostConfirm !== false);
   setChecked('set-voice', settings.voice);
   setChecked('set-subtitle', settings.subtitle);
   setChecked('set-music', settings.music);
@@ -7241,6 +7277,7 @@ function syncArtVideos()       {
 let hoverPreview                         = null;
 let hoverPreviewKey = '';
 let pendingMoveCell                                  = null;
+let pvConfirmBypass = false; // confirm button/Enter executes without re-arming
 let pvTouchAt = 0;
 let pvLastComputeAt = 0;
 let pvHoverTimer          = null;
@@ -7377,6 +7414,7 @@ function confirmPendingMove()       {
   const { x, y } = pendingMoveCell;
   pendingMoveCell = null;
   pvTouchAt = 0;
+  pvConfirmBypass = true;
   focusPos = { x, y };
   pendingFocus = true;
   onCell(x, y);
@@ -7721,6 +7759,19 @@ function hudCenter()              {
     : '滿潮決戰進行中：護盾消散，擊破核心';
   countdown.appendChild(cdText);
   countdown.appendChild(keywordButton('滿潮'));
+  // Full-tide countdown progress bar (round -> lateGameRound, BALANCE-driven).
+  const bar = document.createElement('div');
+  bar.className = 'thud-tide-bar';
+  bar.setAttribute('role', 'progressbar');
+  bar.setAttribute('aria-label', '滿潮決戰倒數進度');
+  const pct = Math.max(0, Math.min(100, Math.round(state.round / late * 100)));
+  bar.dataset.pct = String(pct);
+  bar.setAttribute('aria-valuenow', String(pct));
+  const fill = document.createElement('i');
+  fill.className = 'thud-tide-fill';
+  if (fill.style && typeof fill.style.setProperty === 'function') fill.style.setProperty('width', pct + '%');
+  bar.appendChild(fill);
+  countdown.appendChild(bar);
   center.appendChild(countdown);
   return center;
 }
@@ -7769,6 +7820,13 @@ function hudTugBar()              {
   const meta = document.createElement('div');
   meta.className = 'thud-tug-meta';
   const modeLabel = mode === 'offline' ? '離線單人' : mode === 'cloud' ? '雲端存檔' : '連線房間 ' + roomCode;
+  if (state.pendingTide) {
+    const tideIcon = document.createElement('span');
+    tideIcon.className = 'thud-tide-icon ' + state.pendingTide.side;
+    tideIcon.innerHTML = hudIconSvg(state.pendingTide.side === 'tribunal' ? 'lantern' : 'wave');
+    tideIcon.setAttribute('aria-hidden', 'true');
+    meta.appendChild(tideIcon);
+  }
   const metaText = document.createElement('span');
   metaText.textContent = modeLabel
     + (state.pendingTide

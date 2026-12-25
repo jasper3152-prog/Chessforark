@@ -46,13 +46,15 @@ function onCell(x: number, y: number): void {
   if (selected) {
     const options = legalMoves(state).filter((m) => m.pieceId === selected && m.toX === x && m.toY === y);
     if (options.length) {
-      // Touch has no hover: first tap arms the zero-guess preview,
-      // second tap on the same square (or the confirm button) executes.
-      if (pvIsTouchClick() && !(pendingMoveCell && pendingMoveCell.x === x && pendingMoveCell.y === y)) {
+      // Ghost preview confirm (default on, all inputs): first click arms
+      // the zero-guess preview, second click on the same square (or the
+      // confirm button / Enter) executes. Setting off = one-click move.
+      if (settings.ghostConfirm !== false && !pvConfirmBypass && !(pendingMoveCell && pendingMoveCell.x === x && pendingMoveCell.y === y)) {
         armPendingMove(x, y);
         return;
       }
       pendingMoveCell = null;
+      pvConfirmBypass = false;
       const doMove = (move: Move): void => {
         message = describeMove(move) + '。可由任一友軍放一次技能。';
         fxPieceId = move.pieceId; fxState = move.captureId ? 'attack' : 'move';
@@ -120,7 +122,7 @@ function onCell(x: number, y: number): void {
     }
   }
   if (piece && piece.side === mySide && !isTrapped(state, piece)) {
-    clearHoverPreview();
+    clearHoverPreview(); // clicking another piece cancels ghost preview
     selected = piece.id;
     commandPieceId = piece.id; commandCollapsed = false; previewSkill = null; previewCard = null; commandRenderKey = '';
     message = PIECE_NAMES[mySide][piece.type] + '｜' + TRAIT_NAMES[piece.trait] + '。點亮起的格子移動。';
@@ -132,6 +134,7 @@ function onCell(x: number, y: number): void {
     commandPieceId = piece.id; commandCollapsed = false; commandRenderKey = '';
     playSound('error');
   } else if (selected) {
+    clearHoverPreview(); // clicking blank/illegal square cancels ghost preview
     selected = null; commandPieceId = null; commandRenderKey = '';
     message = '那格不能移動，已取消選取。重新選一顆' + sideLabel(mySide) + '棋子。';
     playSound('error');
