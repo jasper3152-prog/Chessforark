@@ -8,6 +8,7 @@ function onCell(x: number, y: number): void {
     // Board skill/card targets mirror the panel: first click previews the
     // zero-guess outcome on the board, second click confirms the cast.
     const hit = pvSkillCellHit(x, y);
+    if (hit.skill || hit.card) trailFadeOut(); // Phase 4 己方開始操作，軌跡淡出
     if (hit.skill) {
       if (!previewSkill || previewSkill.label !== hit.skill.label) {
         previewSkill = hit.skill; previewCard = null;
@@ -122,6 +123,7 @@ function onCell(x: number, y: number): void {
     }
   }
   if (piece && piece.side === mySide && !isTrapped(state, piece)) {
+    trailFadeOut(); // Phase 4 選棋即淡出對手軌跡
     clearHoverPreview(); // clicking another piece cancels ghost preview
     selected = piece.id;
     commandPieceId = piece.id; commandCollapsed = false; previewSkill = null; previewCard = null; commandRenderKey = '';
@@ -129,6 +131,7 @@ function onCell(x: number, y: number): void {
     playSound('select');
     playVoice('select');
   } else if (piece && piece.side === mySide && isTrapped(state, piece)) {
+    trailFadeOut();
     message = PIECE_NAMES[mySide][piece.type] + '受困中，本回合不能移動也不能放技能。換一顆棋子，或等救援技能。';
     selected = null;
     commandPieceId = piece.id; commandCollapsed = false; commandRenderKey = '';
@@ -194,6 +197,7 @@ function maybeAi(): void {
 /** One entry point for every step: offline applies locally, cloud/online ask the server. */
 function submit(event: GameEvent): void {
   if (pendingSubmit && mode !== 'offline') { message = '上一步還在同步中，稍候。'; render(); return; }
+  if (!spectating) trailFadeOut(); // Phase 4 己方落子/施放/結束回合，軌跡淡出
   clearHoverPreview();
   selected = null;
   previewSkill = null; previewCard = null; commandRenderKey = '';

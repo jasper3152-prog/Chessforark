@@ -20,6 +20,17 @@ interface SeqGlide {
 }
 interface SeqGhost { pieceId: string; side: Side; type: string; trait: string; x: number; y: number }
 interface SeqAudioCue { phase: string; sound: string; priority: number }
+// Phase 4：常駐軌跡段（對手上一步 move 箭頭 / skill·card 作用連線）、
+// 立繪切入規格、滿潮決戰消散護盾位置。皆為事件 diff 推導的純資料，
+// 播放/持久化/設定判斷在 presentation.ts，規劃器不碰 DOM 與規則。
+interface SeqTrailSegment {
+  kind: string; side: Side;
+  fromX: number; fromY: number; toX: number; toY: number;
+  viaX: number | null; viaY: number | null;
+}
+interface SeqCutin {
+  id: string; side: Side; type: string; title: string; subtitle: string; voice: string;
+}
 interface SeqPlan {
   kind: string; actorSide: Side; actorType: string; readable: boolean;
   originX: number | null; originY: number | null;
@@ -35,6 +46,9 @@ interface SeqPlan {
   // Audio Engine 階段C：音效 cue 對齊演出相位（起手/滑行/命中/波紋），
   // 由 SEQ_AUDIO_CUES 資料表推導，sequencer 播放時以 audioFired 去重。
   audioCues: SeqAudioCue[]; audioFired: Set<string>; trappedSide: Side | null;
+  turnIndex: number; round: number;
+  trail: SeqTrailSegment | null; cutin: SeqCutin | null;
+  lateShields: { x: number; y: number; side: Side }[];
 }
 interface SeqCtx {
   before: GameState; event: GameEvent; after: GameState; readable: boolean;
@@ -325,11 +339,12 @@ registerSeqBeatRule({
     }
     if (ctx.lateCrossed) {
       plan.screenFxKind = 'tide-surge'; plan.shake = plan.shake === 'none' ? 'sm' : plan.shake;
-      seqBanner(plan, 'FULL TIDE', '滿潮決戰：護盾消散', 'seaborn');
+      seqBanner(plan, 'FULL TIDE', '滿潮決戰—護盾消散', 'seaborn');
       for (const p of ctx.before.pieces) {
         const q = ctx.afterById.get(p.id);
         if (p.type === 'king' && p.shield && q && !q.shield) {
           seqFloater(plan, '護盾消散', 'seaborn', p.x, p.y, 'break');
+          plan.lateShields.push({ x: p.x, y: p.y, side: p.side });
         }
       }
       seqTag(plan, 'late-game');
@@ -362,6 +377,50 @@ registerSeqBeatRule({
   },
 });
 
+
+// 立繪切入（Phase 4）：關鍵事件才規劃 cutin 資料，優先序 勝利 > 艾麗妮倒下
+// > 艾麗妮被擊退 > 破核心護盾 > 獵手嗜血連跳（被動連跳/技能皆是）> 艾麗妮技能。
+// 是否顯示/精簡/關閉由 presentation 依設定與特效等級決定；浮動字在此補齊
+// 連跳/擊退（cutin 關閉時仍可讀），其餘浮動字由既有規則涵蓋（見稽核）。
+registerSeqBeatRule({
+  id: 'cutin',
+  apply(ctx, plan) {
+    const queenBefore = ctx.before.pieces.find((p) => p.side === 'tribunal' && p.type === 'queen');
+    const queenAfter = queenBefore ? ctx.afterById.get(queenBefore.id) : null;
+    const irenePushed = !!(queenBefore && queenAfter && queenBefore.alive && queenAfter.alive &&
+      (queenBefore.x !== queenAfter.x || queenBefore.y !== queenAfter.y) &&
+      plan.actorSide === 'seaborn');
+    const hunterChain = plan.actorSide === 'seaborn' && ctx.actorBefore?.type === 'knight' &&
+      ((ctx.event.kind === 'move' && ctx.event.extraToX !== undefined) || ctx.event.kind === 'skill');
+    if (hunterChain) {
+      seqFloater(plan, '嗜血連跳', 'seaborn', plan.focusX, plan.focusY, 'skill');
+      seqTag(plan, 'hunter-chain');
+    }
+    if (irenePushed && queenAfter) {
+      seqFloater(plan, '艾麗妮被擊退', 'seaborn', queenAfter.x, queenAfter.y, 'trapped');
+      seqTag(plan, 'irene-pushed');
+    }
+    const set = (id: string, side: Side, type: string, title: string, subtitle: string, voice: string): void => {
+      plan.cutin = { id, side, type, title, subtitle, voice };
+      seqTag(plan, 'cutin'); seqTag(plan, 'cutin-' + id);
+    };
+    if (ctx.after.winner === 'tribunal' && !ctx.before.winner) {
+      set('victory', 'tribunal', 'queen', '滿潮退去', '艾麗妮勝利 — 提燈未熄', 'win');
+    } else if (plan.tags.includes('irene-down')) {
+      set('irene-down', 'tribunal', 'queen', '艾麗妮倒下', '提燈託付 — 繼續前進', 'ireneDown');
+    } else if (irenePushed) {
+      set('irene-pushed', 'tribunal', 'queen', '艾麗妮被擊退', '細劍未折 — 重整陣線', 'trapped');
+    } else if (plan.tags.includes('shieldbreak') && ctx.actorBefore) {
+      const core = ctx.before.pieces.find((p) => p.alive && p.type === 'king' && p.side !== plan.actorSide);
+      set('shieldbreak', plan.actorSide, ctx.actorBefore.type, '護盾碎裂',
+        (core ? PIECE_NAMES[core.side][core.type] : '核心') + '護盾已破 — 就是現在', 'breakShield');
+    } else if (hunterChain) {
+      set('hunter-chain', 'seaborn', 'knight', '嗜血連跳', '獵手「嗜血連跳」', 'threat');
+    } else if (ctx.event.kind === 'skill' && plan.actorSide === 'tribunal' && ctx.actorBefore?.type === 'queen') {
+      set('irene-skill', 'tribunal', 'queen', '細劍與手炮', '艾麗妮「細劍與手炮」', 'skill');
+    }
+  },
+});
 
 // ---- 音效 cue 註冊表：tag/kind -> (相位, 音效, 優先序)。每相位取最高優先
 // 一聲（impact 主聲 + settle 餘韻），新後果加一列即可，不改規劃核心。
@@ -433,6 +492,8 @@ function seqPlanStep(before: GameState, event: GameEvent, after: GameState, read
     fxSkill: '', hitstopMs: 0, shake: 'none', screenFxKind: null,
     tags: [event.kind], phases: [], totalMs: 0, empty: false,
     audioCues: [], audioFired: new Set<string>(), trappedSide: null,
+    turnIndex: before.turnIndex, round: before.round,
+    trail: null, cutin: null, lateShields: [],
   };
   for (const rule of SEQ_BEAT_RULES) rule.apply(ctx, plan);
   // 對手/AI/觀戰/回放可讀性：起點→終點軌跡箭頭（自己操作不畫，避免遮擋判讀）。
@@ -440,6 +501,18 @@ function seqPlanStep(before: GameState, event: GameEvent, after: GameState, read
     (plan.originX !== plan.destX || plan.originY !== plan.destY) &&
     (plan.glides.length > 0 || event.kind === 'skill' || event.kind === 'card');
   if (plan.arrow) seqTag(plan, 'arrow');
+  // Phase 4 常駐軌跡：與演出箭頭同源，但生命週期獨立（presentation 保存，
+  // 直到己方開始操作才淡出）。自己操作 readable=false，不產生軌跡段。
+  if (plan.arrow && plan.originX !== null && plan.originY !== null &&
+      plan.destX !== null && plan.destY !== null) {
+    const glide = plan.glides.find((g) => g.viaX !== null && g.viaY !== null);
+    plan.trail = {
+      kind: event.kind, side: plan.actorSide,
+      fromX: plan.originX, fromY: plan.originY, toX: plan.destX, toY: plan.destY,
+      viaX: glide ? glide.viaX : null, viaY: glide ? glide.viaY : null,
+    };
+    seqTag(plan, 'trail');
+  }
   seqTag(plan, 'particles');
   // 無後果的結束回合不佔演出時間（節奏停頓已含在前一步 settle）。
   plan.empty = event.kind === 'endTurn' && plan.kind === 'endTurn' &&

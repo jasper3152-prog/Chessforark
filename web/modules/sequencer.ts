@@ -286,6 +286,7 @@ function seqSkip(): void {
   seqQueue = [];
   seqPlaying = false;
   seqClearStage();
+  presOnSkip(); // 跳過演出清 cut-in/決戰轉場，對手軌跡保留判讀
   seqShowControls(false);
   seqTelemetry('skipped');
 }
@@ -298,6 +299,7 @@ function seqCancelAll(): void {
   seqPlaying = false;
   seqSuppressBoardFx = false;
   seqClearStage();
+  presReset(); // 悔棋/模式/重連/載入：軌跡+cut-in+決戰轉場全清不重播
   seqShowControls(false);
   seqTelemetry('cancelled');
 }
@@ -352,6 +354,8 @@ function seqEnqueue(before: GameState, events: GameEvent[], source: string): voi
   if (!plans.length) return;
   if (seqInstant()) {
     // 特效關閉：演出即時完成，但音效獨立可控——命中/波紋 cue 照播（去重）。
+    // Phase 4：軌跡仍常駐（判讀資訊），cut-in/決戰只登記不播視覺。
+    for (const plan of plans) presObservePlan(plan, true);
     for (const plan of plans) {
       playSeqCue(plan, 'impact');
       playSeqCue(plan, 'settle');
@@ -359,6 +363,7 @@ function seqEnqueue(before: GameState, events: GameEvent[], source: string): voi
     }
     return;
   }
+  for (const plan of plans) presObservePlan(plan, false);
   seqQueue.push(...plans);
   seqSuppressBoardFx = true;
   seqPump();
@@ -573,6 +578,7 @@ function seqPump(): void {
       view = seqBuildStage(plan);
       if (!view) { finish(); return; }
     } else if ((phase.name === 'glide' || phase.name === 'effect') && view) {
+      presOnMid(plan); // Phase 4 立繪切入：中段滑入 0.65 秒
       if (view.ghosts.length) seqAnimateGlides(view, ms, gen);
       else { // 無位移的技能/潮汐：效果粒子在 effect 段先行，浮動字留待 impact
         spawnBoardFx(plan.fxKind, plan.actorSide, plan.fxSkill, plan.focusX, plan.focusY);
@@ -589,6 +595,7 @@ function seqPump(): void {
         if (wrap) wrap.classList.add('seq-shake-' + plan.shake);
       }
       seqImpactFx(plan, view);
+      presOnImpact(plan); // Phase 4 滿潮決戰轉場（只觸發一次）
     } else if (phase.name === 'settle' && view) {
       if (view.bannerEl) view.bannerEl.classList.add('seq-fade');
       if (view.arrowEl) view.arrowEl.classList.add('seq-fade');

@@ -548,3 +548,86 @@ body.fx-off #seq-overlay{display:none}
 @media (prefers-reduced-motion:reduce){
   .seq-arrow line,.seq-origin,.seq-ripple,.seq-floater,.seq-banner{animation:none}
 }
+
+/* ---------- Phase 4: 對手軌跡常駐 / 立繪切入 / 滿潮決戰轉場 ---------- */
+/* 軌跡層與 seq-stage 同幾何（棋盤區），z 在棋子之上、演出之下；判讀資訊，
+   特效關閉仍顯示但靜態（body.fx-off 停流動虛線），pointer-events none。 */
+#trail-layer{position:absolute; left:14px; top:14px; width:calc(100% - 28px); aspect-ratio:1;
+  z-index:6; pointer-events:none; opacity:0; transition:opacity .32s var(--ease-mech)}
+#trail-layer.show{opacity:.92}
+#trail-layer.trail-fading{opacity:0}
+#trail-layer.trail-25{transform:rotateX(var(--board-tilt))}
+#trail-layer svg{width:100%; height:100%; display:block; overflow:visible}
+#trail-layer.side-tribunal{color:var(--warm)}
+#trail-layer.side-seaborn{color:var(--sea-foam)}
+#trail-layer .trail-line{filter:drop-shadow(0 1px 0 rgba(10,10,10,.65))}
+#trail-layer .trail-skill{animation:trail-flow .7s linear infinite}
+@keyframes trail-flow{to{stroke-dashoffset:-30}}
+body.fx-off #trail-layer .trail-skill{animation:none}
+/* Cut-in：中段斜切半透明橫幅，0.65s 滑入滑出，只動 transform/opacity，
+   不擋操作（pointer-events none）；lite 只留窄條標題。 */
+#cutin-layer{position:absolute; inset:0; z-index:10; pointer-events:none; overflow:hidden}
+.cutin-band{position:absolute; left:0; right:0; top:36%; height:24%; display:flex; align-items:center;
+  gap:14px; padding:0 7% 0 9%; color:var(--ink);
+  background:linear-gradient(90deg,transparent,rgba(27,27,27,.78) 18%,rgba(27,27,27,.78) 82%,transparent);
+  border-top:3px solid var(--warm); border-bottom:1px solid var(--line);
+  clip-path:polygon(0 18%,100% 0,100% 82%,0 100%);
+  animation:cutin-in .65s var(--ease-mech) both}
+.cutin-band.side-seaborn{flex-direction:row-reverse; text-align:right;
+  border-top-color:var(--sea-foam); animation-name:cutin-in-sea}
+.cutin-band.cutin-lite{top:42%; height:13%}
+@keyframes cutin-in{0%{transform:translateX(-104%); opacity:0}22%{transform:none; opacity:1}
+  78%{transform:none; opacity:1}100%{transform:translateX(104%); opacity:0}}
+@keyframes cutin-in-sea{0%{transform:translateX(104%); opacity:0}22%{transform:none; opacity:1}
+  78%{transform:none; opacity:1}100%{transform:translateX(-104%); opacity:0}}
+.cutin-art{height:128%; max-width:34%; object-fit:contain; object-position:bottom;
+  opacity:.92; filter:drop-shadow(4px 0 0 rgba(10,10,10,.45))}
+.cutin-band.side-seaborn .cutin-art{transform:scaleX(-1)}
+.cutin-text{display:flex; flex-direction:column; gap:2px; min-width:0}
+.cutin-title{font-size:clamp(20px,5.2vw,34px); font-weight:800; letter-spacing:.18em;
+  color:var(--warm-soft); white-space:nowrap}
+.cutin-band.side-seaborn .cutin-title{color:var(--sea-foam)}
+.cutin-sub{font-size:clamp(11px,2.6vw,14px); letter-spacing:.14em; color:var(--ink); white-space:nowrap}
+body.fx-off #cutin-layer{display:none}
+/* 滿潮決戰：邊緣色溫壓暗持續（body.late-game），轉場潮水掃過+護盾碎裂+
+   警示橫幅只播一次；fx-low 精簡掃潮，fx-off/reduced 不播轉場。 */
+body.late-game #board-wrap{border-color:#2E7F8F;
+  box-shadow:var(--shadow-board),inset 0 0 0 2px rgba(46,127,143,.55),inset 0 0 64px rgba(14,50,60,.72)}
+body.late-game .view{filter:brightness(.9) saturate(.94)}
+#late-layer{position:absolute; left:14px; top:14px; width:calc(100% - 28px); aspect-ratio:1;
+  z-index:9; pointer-events:none; overflow:hidden; opacity:0}
+#late-layer.show{opacity:1}
+#late-layer.late-25{transform:rotateX(var(--board-tilt))}
+.late-sweep{position:absolute; inset:-12% 0; pointer-events:none;
+  background:linear-gradient(180deg,transparent 30%,rgba(127,212,242,.30) 52%,rgba(14,50,60,.82) 78%,rgba(8,32,42,.92)),
+    repeating-linear-gradient(0deg,transparent 0 42px,rgba(234,251,252,.22) 42px 45px);
+  animation:late-sweep 1.6s var(--ease-mech) both}
+#late-layer.late-lite .late-sweep{opacity:.55}
+@keyframes late-sweep{0%{transform:translateY(58%); opacity:0}24%{opacity:1}
+  70%{transform:translateY(6%); opacity:1}100%{transform:translateY(-8%); opacity:0}}
+.late-crack{position:absolute; width:12.5%; height:12.5%; z-index:3; pointer-events:none;
+  background:linear-gradient(24deg,transparent 46%,rgba(234,251,252,.98) 48% 51%,transparent 53%),
+    linear-gradient(112deg,transparent 44%,rgba(174,230,242,.95) 47% 50%,transparent 53%),
+    linear-gradient(168deg,transparent 47%,rgba(255,255,255,.9) 49% 51%,transparent 53%),
+    radial-gradient(circle,transparent 28%,rgba(174,230,242,.4) 58%,transparent 74%);
+  animation:late-crack 1.3s var(--ease-out) both}
+.late-crack i{position:absolute; left:50%; bottom:-16%; transform:translateX(-50%); font-style:normal;
+  white-space:nowrap; font-size:clamp(9px,2vw,11px); font-weight:800; letter-spacing:.1em;
+  color:var(--sea-foam); background:rgba(14,50,60,.85); padding:0 5px}
+@keyframes late-crack{0%{opacity:0; transform:scale(.55) rotate(-5deg)}26%{opacity:1}
+  100%{opacity:0; transform:scale(1.22) rotate(3deg)}}
+.late-banner{position:absolute; left:50%; top:12%; z-index:4; transform:translateX(-50%);
+  display:flex; flex-direction:column; align-items:center; gap:1px; min-width:min(80%,460px);
+  padding:9px 20px 10px; text-align:center; pointer-events:none;
+  background:rgba(14,50,60,.88); border:1px solid #2E7F8F; border-top:3px solid var(--warn);
+  clip-path:polygon(0 0,calc(100% - 10px) 0,100% 10px,100% 100%,10px 100%,0 calc(100% - 10px));
+  animation:late-banner-in 1.6s var(--ease-mech) both}
+.late-banner-en{font-size:10.5px; letter-spacing:.26em; color:var(--sea-foam)}
+.late-banner-zh{font-size:clamp(17px,4vw,24px); font-weight:800; letter-spacing:.16em; color:var(--ink)}
+@keyframes late-banner-in{0%{opacity:0; transform:translate(-50%,-12px)}16%{opacity:1; transform:translate(-50%,0)}
+  82%{opacity:1}100%{opacity:0}}
+body.fx-off #late-layer{display:none}
+@media (prefers-reduced-motion:reduce){
+  #trail-layer .trail-skill,.cutin-band,.late-sweep,.late-crack,.late-banner{animation:none}
+  #trail-layer{transition:none}
+}

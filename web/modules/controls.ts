@@ -227,6 +227,7 @@ function ctlCancelSelection(): boolean {
 /** 1–4 預選：技能在前、判令卡在後，順序與面板列出一致。 */
 function ctlPreselect(index: number): boolean {
   if (spectating || pendingSubmit || casting || !myTurn() || state.phase !== 'skill') return false;
+  trailFadeOut(); // Phase 4 快捷鍵/拇指列預選技能即淡出對手軌跡
   const skills = legalSkills(state);
   if (index < skills.length) {
     const action = skills[index];

@@ -2595,6 +2595,7 @@ let settings = {
   music: false, musicVol: 40, view25: true, ambience: true, reduced: false,
   ghostConfirm: true, autoEndTurn: false,
   theme: 'terminal', linePack: 'lines-default', userViewChoice: false, fxLevel: 'high', fxUserChoice: false,
+  cutin: 'full', // Phase 4 立繪切入：full/lite/off（設定頁持久化）
 };
 let winnerSide              = null; // server winner (resign may not set state.winner)
 let endReasonText                = null;
@@ -2705,6 +2706,17 @@ const SEQ_BUDGET_MS = 900;
  
                                                                                                      
                                                                         
+// Phase 4：常駐軌跡段（對手上一步 move 箭頭 / skill·card 作用連線）、
+// 立繪切入規格、滿潮決戰消散護盾位置。皆為事件 diff 推導的純資料，
+// 播放/持久化/設定判斷在 presentation.ts，規劃器不碰 DOM 與規則。
+                           
+                           
+                                                         
+                                           
+ 
+                    
+                                                                                       
+ 
                    
                                                                       
                                                  
@@ -2720,6 +2732,9 @@ const SEQ_BUDGET_MS = 900;
                                                  
                                                          
                                                                               
+                                   
+                                                        
+                                                      
  
                   
                                                                            
@@ -3010,11 +3025,12 @@ registerSeqBeatRule({
     }
     if (ctx.lateCrossed) {
       plan.screenFxKind = 'tide-surge'; plan.shake = plan.shake === 'none' ? 'sm' : plan.shake;
-      seqBanner(plan, 'FULL TIDE', '滿潮決戰：護盾消散', 'seaborn');
+      seqBanner(plan, 'FULL TIDE', '滿潮決戰—護盾消散', 'seaborn');
       for (const p of ctx.before.pieces) {
         const q = ctx.afterById.get(p.id);
         if (p.type === 'king' && p.shield && q && !q.shield) {
           seqFloater(plan, '護盾消散', 'seaborn', p.x, p.y, 'break');
+          plan.lateShields.push({ x: p.x, y: p.y, side: p.side });
         }
       }
       seqTag(plan, 'late-game');
@@ -3047,6 +3063,50 @@ registerSeqBeatRule({
   },
 });
 
+
+// 立繪切入（Phase 4）：關鍵事件才規劃 cutin 資料，優先序 勝利 > 艾麗妮倒下
+// > 艾麗妮被擊退 > 破核心護盾 > 獵手嗜血連跳（被動連跳/技能皆是）> 艾麗妮技能。
+// 是否顯示/精簡/關閉由 presentation 依設定與特效等級決定；浮動字在此補齊
+// 連跳/擊退（cutin 關閉時仍可讀），其餘浮動字由既有規則涵蓋（見稽核）。
+registerSeqBeatRule({
+  id: 'cutin',
+  apply(ctx, plan) {
+    const queenBefore = ctx.before.pieces.find((p) => p.side === 'tribunal' && p.type === 'queen');
+    const queenAfter = queenBefore ? ctx.afterById.get(queenBefore.id) : null;
+    const irenePushed = !!(queenBefore && queenAfter && queenBefore.alive && queenAfter.alive &&
+      (queenBefore.x !== queenAfter.x || queenBefore.y !== queenAfter.y) &&
+      plan.actorSide === 'seaborn');
+    const hunterChain = plan.actorSide === 'seaborn' && ctx.actorBefore?.type === 'knight' &&
+      ((ctx.event.kind === 'move' && ctx.event.extraToX !== undefined) || ctx.event.kind === 'skill');
+    if (hunterChain) {
+      seqFloater(plan, '嗜血連跳', 'seaborn', plan.focusX, plan.focusY, 'skill');
+      seqTag(plan, 'hunter-chain');
+    }
+    if (irenePushed && queenAfter) {
+      seqFloater(plan, '艾麗妮被擊退', 'seaborn', queenAfter.x, queenAfter.y, 'trapped');
+      seqTag(plan, 'irene-pushed');
+    }
+    const set = (id        , side      , type        , title        , subtitle        , voice        )       => {
+      plan.cutin = { id, side, type, title, subtitle, voice };
+      seqTag(plan, 'cutin'); seqTag(plan, 'cutin-' + id);
+    };
+    if (ctx.after.winner === 'tribunal' && !ctx.before.winner) {
+      set('victory', 'tribunal', 'queen', '滿潮退去', '艾麗妮勝利 — 提燈未熄', 'win');
+    } else if (plan.tags.includes('irene-down')) {
+      set('irene-down', 'tribunal', 'queen', '艾麗妮倒下', '提燈託付 — 繼續前進', 'ireneDown');
+    } else if (irenePushed) {
+      set('irene-pushed', 'tribunal', 'queen', '艾麗妮被擊退', '細劍未折 — 重整陣線', 'trapped');
+    } else if (plan.tags.includes('shieldbreak') && ctx.actorBefore) {
+      const core = ctx.before.pieces.find((p) => p.alive && p.type === 'king' && p.side !== plan.actorSide);
+      set('shieldbreak', plan.actorSide, ctx.actorBefore.type, '護盾碎裂',
+        (core ? PIECE_NAMES[core.side][core.type] : '核心') + '護盾已破 — 就是現在', 'breakShield');
+    } else if (hunterChain) {
+      set('hunter-chain', 'seaborn', 'knight', '嗜血連跳', '獵手「嗜血連跳」', 'threat');
+    } else if (ctx.event.kind === 'skill' && plan.actorSide === 'tribunal' && ctx.actorBefore?.type === 'queen') {
+      set('irene-skill', 'tribunal', 'queen', '細劍與手炮', '艾麗妮「細劍與手炮」', 'skill');
+    }
+  },
+});
 
 // ---- 音效 cue 註冊表：tag/kind -> (相位, 音效, 優先序)。每相位取最高優先
 // 一聲（impact 主聲 + settle 餘韻），新後果加一列即可，不改規劃核心。
@@ -3118,6 +3178,8 @@ function seqPlanStep(before           , event           , after           , read
     fxSkill: '', hitstopMs: 0, shake: 'none', screenFxKind: null,
     tags: [event.kind], phases: [], totalMs: 0, empty: false,
     audioCues: [], audioFired: new Set        (), trappedSide: null,
+    turnIndex: before.turnIndex, round: before.round,
+    trail: null, cutin: null, lateShields: [],
   };
   for (const rule of SEQ_BEAT_RULES) rule.apply(ctx, plan);
   // 對手/AI/觀戰/回放可讀性：起點→終點軌跡箭頭（自己操作不畫，避免遮擋判讀）。
@@ -3125,6 +3187,18 @@ function seqPlanStep(before           , event           , after           , read
     (plan.originX !== plan.destX || plan.originY !== plan.destY) &&
     (plan.glides.length > 0 || event.kind === 'skill' || event.kind === 'card');
   if (plan.arrow) seqTag(plan, 'arrow');
+  // Phase 4 常駐軌跡：與演出箭頭同源，但生命週期獨立（presentation 保存，
+  // 直到己方開始操作才淡出）。自己操作 readable=false，不產生軌跡段。
+  if (plan.arrow && plan.originX !== null && plan.originY !== null &&
+      plan.destX !== null && plan.destY !== null) {
+    const glide = plan.glides.find((g) => g.viaX !== null && g.viaY !== null);
+    plan.trail = {
+      kind: event.kind, side: plan.actorSide,
+      fromX: plan.originX, fromY: plan.originY, toX: plan.destX, toY: plan.destY,
+      viaX: glide ? glide.viaX : null, viaY: glide ? glide.viaY : null,
+    };
+    seqTag(plan, 'trail');
+  }
   seqTag(plan, 'particles');
   // 無後果的結束回合不佔演出時間（節奏停頓已含在前一步 settle）。
   plan.empty = event.kind === 'endTurn' && plan.kind === 'endTurn' &&
@@ -3445,6 +3519,7 @@ function seqSkip()       {
   seqQueue = [];
   seqPlaying = false;
   seqClearStage();
+  presOnSkip(); // 跳過演出清 cut-in/決戰轉場，對手軌跡保留判讀
   seqShowControls(false);
   seqTelemetry('skipped');
 }
@@ -3457,6 +3532,7 @@ function seqCancelAll()       {
   seqPlaying = false;
   seqSuppressBoardFx = false;
   seqClearStage();
+  presReset(); // 悔棋/模式/重連/載入：軌跡+cut-in+決戰轉場全清不重播
   seqShowControls(false);
   seqTelemetry('cancelled');
 }
@@ -3511,6 +3587,8 @@ function seqEnqueue(before           , events             , source        )     
   if (!plans.length) return;
   if (seqInstant()) {
     // 特效關閉：演出即時完成，但音效獨立可控——命中/波紋 cue 照播（去重）。
+    // Phase 4：軌跡仍常駐（判讀資訊），cut-in/決戰只登記不播視覺。
+    for (const plan of plans) presObservePlan(plan, true);
     for (const plan of plans) {
       playSeqCue(plan, 'impact');
       playSeqCue(plan, 'settle');
@@ -3518,6 +3596,7 @@ function seqEnqueue(before           , events             , source        )     
     }
     return;
   }
+  for (const plan of plans) presObservePlan(plan, false);
   seqQueue.push(...plans);
   seqSuppressBoardFx = true;
   seqPump();
@@ -3732,6 +3811,7 @@ function seqPump()       {
       view = seqBuildStage(plan);
       if (!view) { finish(); return; }
     } else if ((phase.name === 'glide' || phase.name === 'effect') && view) {
+      presOnMid(plan); // Phase 4 立繪切入：中段滑入 0.65 秒
       if (view.ghosts.length) seqAnimateGlides(view, ms, gen);
       else { // 無位移的技能/潮汐：效果粒子在 effect 段先行，浮動字留待 impact
         spawnBoardFx(plan.fxKind, plan.actorSide, plan.fxSkill, plan.focusX, plan.focusY);
@@ -3748,6 +3828,7 @@ function seqPump()       {
         if (wrap) wrap.classList.add('seq-shake-' + plan.shake);
       }
       seqImpactFx(plan, view);
+      presOnImpact(plan); // Phase 4 滿潮決戰轉場（只觸發一次）
     } else if (phase.name === 'settle' && view) {
       if (view.bannerEl) view.bannerEl.classList.add('seq-fade');
       if (view.arrowEl) view.arrowEl.classList.add('seq-fade');
@@ -3756,6 +3837,263 @@ function seqPump()       {
     seqTimer = window.setTimeout(runPhase, ms);
   };
   runPhase();
+}
+
+// web/modules/presentation.ts — concatenation unit of the web bundle (see scripts/build-web.mjs).
+// Modules share one scope in bundle order; this file is not loaded directly
+// (ES modules would fail under file:// CORS), bundle.js is the artifact.
+// Phase 4 演出補齊：對手行動軌跡常駐、立繪切入 Cut-in、滿潮決戰轉場。
+// 只消費 timeline 規劃好的 SeqPlan（事件 diff），不讀寫規則狀態、不改 state；
+// 唯一讀取的局面資訊是 flipped/mySide/spectating 等呈現旗標與 settings。
+// 生命週期對齊：seqSkip 只清 cut-in/決戰轉場（軌跡保留可讀）；seqCancelAll
+// （悔棋/模式切換/回放倒退/重連快照/載入存檔）全清且決戰不重播。
+
+// ---------- 對手行動軌跡常駐（SVG 軌跡層） ----------
+// 同一對手回合的 move 箭頭與 skill/card 作用連線累積顯示，直到己方開始
+// 下一步操作（選棋/預覽/落子/施放）才淡出。軌跡是判讀資訊不是動效：
+// 特效關閉/reduced-motion 時仍靜態顯示（無流動虛線），自己操作不顯示。
+let trailSegments                    = [];
+let trailSide              = null;
+let trailTurnIndex = -1;
+let trailGen = 0;
+let trailTimer          = null;
+
+function trailHost()                     { return document.getElementById('trail-layer'); }
+function trailTelemetry(stateName        )       {
+  const host = trailHost();
+  if (!host) return;
+  host.dataset.trailState = stateName;
+  host.dataset.trailCount = String(trailSegments.length);
+  host.dataset.trailSide = trailSide || '';
+  host.dataset.trailKinds = trailSegments.map((s) => s.kind).join(',');
+}
+function renderTrailLayer()       {
+  const host = trailHost();
+  if (!host) return;
+  host.className = (settings.view25 && !settings.reduced ? 'trail-25 ' : '') +
+    (trailSegments.length ? 'show side-' + trailSide : '');
+  if (!trailSegments.length) { host.innerHTML = ''; trailTelemetry('idle'); return; }
+  const pt = (x        , y        )         =>
+    ((flipped ? 7 - x : x) + 0.5) * 100 + ',' + ((flipped ? 7 - y : y) + 0.5) * 100;
+  const shapes = trailSegments.map((seg) => {
+    const points = [pt(seg.fromX, seg.fromY)];
+    if (seg.viaX !== null && seg.viaY !== null) points.push(pt(seg.viaX, seg.viaY));
+    points.push(pt(seg.toX, seg.toY));
+    const [ox, oy] = pt(seg.fromX, seg.fromY).split(',');
+    const [dx, dy] = pt(seg.toX, seg.toY).split(',');
+    // move=實線箭頭、skill=虛線連線+目標圈、card=點線連線，形狀不只靠顏色。
+    const dash = seg.kind === 'skill' ? ' stroke-dasharray="18 12"'
+      : seg.kind === 'card' ? ' stroke-dasharray="3 13" stroke-linecap="round"' : '';
+    return '<polyline class="trail-line trail-' + seg.kind + '" points="' + points.join(' ') + '"' +
+      ' fill="none" stroke="currentColor" stroke-width="' + (seg.kind === 'move' ? 10 : 7) + '"' + dash +
+      ' marker-end="url(#trail-head-' + seg.side + ')"/>' +
+      '<circle class="trail-origin" cx="' + ox + '" cy="' + oy + '" r="17" fill="none" stroke="currentColor" stroke-width="6"/>' +
+      (seg.kind === 'move' ? '' :
+        '<circle class="trail-target" cx="' + dx + '" cy="' + dy + '" r="30" fill="none" stroke="currentColor" stroke-width="5" stroke-dasharray="10 8"/>');
+  }).join('');
+  host.innerHTML = '<svg viewBox="0 0 800 800" preserveAspectRatio="none" aria-hidden="true">' +
+    '<defs>' + (['tribunal', 'seaborn']          ).map((side) =>
+      '<marker id="trail-head-' + side + '" markerWidth="7" markerHeight="7" refX="5" refY="3.5" orient="auto">' +
+      '<path d="M0 0 L7 3.5 L0 7 Z" fill="currentColor"/></marker>').join('') + '</defs>' + shapes + '</svg>';
+  trailTelemetry('show');
+}
+function trailClear()       {
+  trailGen++;
+  if (trailTimer) { clearTimeout(trailTimer         ); trailTimer = null; }
+  trailSegments = [];
+  trailSide = null;
+  trailTurnIndex = -1;
+  renderTrailLayer();
+}
+/** 己方開始操作：軌跡淡出（reduced-motion/特效關時直接清除，不做動畫）。 */
+function trailFadeOut()       {
+  if (!trailSegments.length) return;
+  const host = trailHost();
+  if (!host || settings.reduced || fxLevel() === 'off') { trailClear(); return; }
+  const gen = ++trailGen;
+  host.classList.add('trail-fading');
+  trailTelemetry('fading');
+  if (trailTimer) clearTimeout(trailTimer         );
+  trailTimer = window.setTimeout(() => {
+    trailTimer = null;
+    if (gen === trailGen) trailClear();
+  }, 320);
+}
+function trailObservePlan(plan         )       {
+  if (plan.trail) {
+    // 新對手回合取代舊軌跡；同回合 move+skill/card 累積，同 kind 只留最新。
+    if (trailSide !== plan.trail.side || trailTurnIndex !== plan.turnIndex) trailSegments = [];
+    trailSegments = trailSegments.filter((s) => s.kind !== plan.trail .kind);
+    trailSegments.push(plan.trail);
+    trailSide = plan.trail.side;
+    trailTurnIndex = plan.turnIndex;
+    trailGen++;
+    if (trailTimer) { clearTimeout(trailTimer         ); trailTimer = null; }
+    renderTrailLayer();
+  } else if (!plan.readable && !spectating && plan.actorSide === mySide) {
+    trailFadeOut(); // 自己操作不顯示軌跡（落子/技能/判令卡/結束回合）
+  }
+}
+
+// ---------- 立繪切入 Cut-in ----------
+// 關鍵事件中段（glide/effect 相位）滑入 0.65 秒斜切半透明橫幅：立繪 +
+// 技能/事件名 + 同步語音（playVoice 既有冷卻/字幕/缺檔降級，不強制開語音）。
+// 設定 full/lite/off 持久化；特效低自動精簡，特效關/reduced-motion 跳過
+// 視覺（語音仍走既有流程），pointer-events:none 不擋判讀與操作。
+let cutinGen = 0;
+let cutinTimer          = null;
+let cutinCount = 0;
+function cutinHost()                     { return document.getElementById('cutin-layer'); }
+function cutinMode()         {
+  const pref = settings.cutin || 'full';
+  if (pref === 'off' || fxLevel() === 'off') return 'off';
+  if (pref === 'lite' || fxLevel() === 'low') return 'lite';
+  return 'full';
+}
+function cutinClear()       {
+  cutinGen++;
+  if (cutinTimer) { clearTimeout(cutinTimer         ); cutinTimer = null; }
+  const host = cutinHost();
+  if (host) { host.innerHTML = ''; host.className = ''; }
+}
+function cutinShow(plan         )       {
+  if (!plan.cutin) return;
+  const mode = cutinMode();
+  const host = cutinHost();
+  if (!host) return;
+  host.dataset.cutinLast = plan.cutin.id;
+  host.dataset.cutinMode = mode;
+  if (mode === 'off') return;
+  cutinClear();
+  const gen = cutinGen;
+  cutinCount++;
+  host.dataset.cutinCount = String(cutinCount);
+  const band = document.createElement('div');
+  band.className = 'cutin-band side-' + plan.cutin.side + ' cutin-' + mode;
+  band.setAttribute('aria-hidden', 'true');
+  if (mode === 'full') {
+    const artPath = typeof ART_PATHS !== 'undefined'
+      ? ART_PATHS[plan.cutin.side + '-' + plan.cutin.type] : '';
+    if (artPath) {
+      const img = document.createElement('img');
+      img.className = 'cutin-art';
+      img.setAttribute('src', './' + artPath);
+      img.setAttribute('alt', '');
+      img.setAttribute('decoding', 'async');
+      // 缺檔降級：只藏立繪，橫幅與技能名照常，不報錯。
+      img.addEventListener('error', () => { img.style.display = 'none'; });
+      band.appendChild(img);
+    }
+  }
+  const text = document.createElement('div');
+  text.className = 'cutin-text';
+  const title = document.createElement('span');
+  title.className = 'cutin-title';
+  title.textContent = plan.cutin.title;
+  const sub = document.createElement('span');
+  sub.className = 'cutin-sub';
+  sub.textContent = plan.cutin.subtitle;
+  text.appendChild(title);
+  text.appendChild(sub);
+  band.appendChild(text);
+  const ms = Math.round((mode === 'lite' ? 450 : 650) / seqEffectiveSpeed());
+  band.style.animationDuration = ms + 'ms'; // 快轉時動畫與清除同步縮放
+  host.appendChild(band);
+  host.className = 'show';
+  playVoice(plan.cutin.voice); // 同步語音：voice 設定關閉時只出字幕（既有規則）
+  cutinTimer = window.setTimeout(() => { if (gen === cutinGen) cutinClear(); }, ms);
+}
+
+// ---------- 滿潮決戰轉場 ----------
+// 進入決戰回合（timeline lateCrossed）impact 相位觸發一次：棋盤邊緣色溫
+// 壓暗（body.late-game 持續，見 shell applyBodyClasses）、全屏潮水掃過、
+// 雙方消散護盾碎裂標記、警示橫幅。lateShownKey 防重播；重連快照不進
+// 演出佇列故不重播，悔棋/新局經 seqCancelAll 重置後可再觸發。
+let lateShownKey = '';
+let lateGen = 0;
+let lateTimer          = null;
+function lateHost()                     { return document.getElementById('late-layer'); }
+function lateClear()       {
+  lateGen++;
+  if (lateTimer) { clearTimeout(lateTimer         ); lateTimer = null; }
+  const host = lateHost();
+  if (host) { host.innerHTML = ''; host.className = ''; }
+  const wrap = el('board-wrap');
+  if (wrap) wrap.classList.remove('late-surge');
+}
+function lateShow(plan         )       {
+  if (!plan.tags.includes('late-game')) return;
+  const key = plan.round + '|' + plan.turnIndex;
+  const host = lateHost();
+  if (host) host.dataset.lateLast = key;
+  if (key === lateShownKey) return; // 只觸發一次
+  lateShownKey = key;
+  if (!host || fxLevel() === 'off') return; // reduced/特效關：HUD 橫幅+邊緣壓暗仍在
+  lateClear();
+  const gen = lateGen;
+  host.className = 'show' + (settings.view25 && !settings.reduced ? ' late-25' : '') +
+    (fxLevel() === 'low' ? ' late-lite' : '');
+  host.dataset.lateShields = String(plan.lateShields.length);
+  const sweep = document.createElement('div');
+  sweep.className = 'late-sweep';
+  sweep.setAttribute('aria-hidden', 'true');
+  host.appendChild(sweep);
+  for (const shield of plan.lateShields) {
+    const crack = document.createElement('span');
+    crack.className = 'late-crack side-' + shield.side;
+    crack.setAttribute('aria-hidden', 'true');
+    crack.style.left = (flipped ? 7 - shield.x : shield.x) * 12.5 + '%';
+    crack.style.top = (flipped ? 7 - shield.y : shield.y) * 12.5 + '%';
+    const label = document.createElement('i');
+    label.textContent = '護盾消散';
+    crack.appendChild(label);
+    host.appendChild(crack);
+  }
+  const banner = document.createElement('div');
+  banner.className = 'late-banner';
+  banner.setAttribute('aria-hidden', 'true');
+  const en = document.createElement('span');
+  en.className = 'late-banner-en';
+  en.textContent = 'FULL TIDE // FINAL PHASE';
+  const zh = document.createElement('span');
+  zh.className = 'late-banner-zh';
+  zh.textContent = '滿潮決戰—護盾消散';
+  banner.appendChild(en);
+  banner.appendChild(zh);
+  host.appendChild(banner);
+  const wrap = el('board-wrap');
+  if (wrap) wrap.classList.add('late-surge');
+  const ms = Math.round(1600 / seqEffectiveSpeed());
+  sweep.style.animationDuration = ms + 'ms';
+  banner.style.animationDuration = ms + 'ms';
+  lateTimer = window.setTimeout(() => { if (gen === lateGen) lateClear(); }, ms);
+}
+
+// ---------- sequencer 掛鉤 ----------
+/** 每步規劃完成即觀察：軌跡常駐（含特效關即時步）；決戰 key 先登記防重播。 */
+function presObservePlan(plan         , instant         )       {
+  trailObservePlan(plan);
+  if (instant) {
+    if (plan.tags.includes('late-game')) lateShownKey = plan.round + '|' + plan.turnIndex;
+    if (plan.cutin) {
+      const host = cutinHost();
+      if (host) { host.dataset.cutinLast = plan.cutin.id; host.dataset.cutinMode = 'off'; }
+      playVoice(plan.cutin.voice);
+    }
+  }
+}
+/** 中段相位（glide/effect）：立繪切入滑入。 */
+function presOnMid(plan         )       { cutinShow(plan); }
+/** 命中相位：滿潮決戰轉場。 */
+function presOnImpact(plan         )       { lateShow(plan); }
+/** 跳過演出：清 cut-in/轉場，軌跡保留（跳過不該失去判讀資訊）。 */
+function presOnSkip()       { cutinClear(); lateClear(); }
+/** 取消全部（悔棋/模式/重連/載入/回放倒退）：全清，決戰 key 重置。 */
+function presReset()       {
+  trailClear();
+  cutinClear();
+  lateClear();
+  lateShownKey = '';
 }
 
 // web/modules/synth.ts — concatenation unit of the web bundle (see scripts/build-web.mjs).
@@ -5135,6 +5473,7 @@ function render()       {
   if (showFx && lastFx && !seqConsumeBoardFxSuppress()) spawnBoardFx(lastFx.kind, lastFx.side, lastFx.skill, lastFx.x, lastFx.y);
   fxFresh = false;
   seqApplyMask(); // arriving piece stays hidden until its glide lands
+  renderTrailLayer(); // Phase 4 軌跡常駐：翻轉/視角/設定變更即重繪座標
   renderSkills();
   renderCards();
   renderSelectedArt();
@@ -5214,6 +5553,7 @@ function skillIconSvg(side      , type        )         {
 
 function castWithCharge(kind                  , actorId               , event           , label        )       {
   if (casting || pendingSubmit) return;
+  trailFadeOut(); // Phase 4 己方施放技能/判令卡，軌跡淡出
   const actor = actorId ? getPiece(state, actorId) : null;
   message = (kind === 'skill' ? '技能蓄力：' : '判令卡：') + label;
   if (actor) { fxPieceId = actor.id; fxState = 'skill'; commandPieceId = actor.id; }
@@ -5618,6 +5958,7 @@ function onCell(x        , y        )       {
     // Board skill/card targets mirror the panel: first click previews the
     // zero-guess outcome on the board, second click confirms the cast.
     const hit = pvSkillCellHit(x, y);
+    if (hit.skill || hit.card) trailFadeOut(); // Phase 4 己方開始操作，軌跡淡出
     if (hit.skill) {
       if (!previewSkill || previewSkill.label !== hit.skill.label) {
         previewSkill = hit.skill; previewCard = null;
@@ -5732,6 +6073,7 @@ function onCell(x        , y        )       {
     }
   }
   if (piece && piece.side === mySide && !isTrapped(state, piece)) {
+    trailFadeOut(); // Phase 4 選棋即淡出對手軌跡
     clearHoverPreview(); // clicking another piece cancels ghost preview
     selected = piece.id;
     commandPieceId = piece.id; commandCollapsed = false; previewSkill = null; previewCard = null; commandRenderKey = '';
@@ -5739,6 +6081,7 @@ function onCell(x        , y        )       {
     playSound('select');
     playVoice('select');
   } else if (piece && piece.side === mySide && isTrapped(state, piece)) {
+    trailFadeOut();
     message = PIECE_NAMES[mySide][piece.type] + '受困中，本回合不能移動也不能放技能。換一顆棋子，或等救援技能。';
     selected = null;
     commandPieceId = piece.id; commandCollapsed = false; commandRenderKey = '';
@@ -5804,6 +6147,7 @@ function maybeAi()       {
 /** One entry point for every step: offline applies locally, cloud/online ask the server. */
 function submit(event           )       {
   if (pendingSubmit && mode !== 'offline') { message = '上一步還在同步中，稍候。'; render(); return; }
+  if (!spectating) trailFadeOut(); // Phase 4 己方落子/施放/結束回合，軌跡淡出
   clearHoverPreview();
   selected = null;
   previewSkill = null; previewCard = null; commandRenderKey = '';
@@ -6760,10 +7104,11 @@ function applyBodyClasses()       {
   if (typeof document === 'undefined' || !document.body) return;
   const late = lateGameRoundFor(state.difficulty);
   const tideHigh = currentView === 'game' && !isOver() && state.round >= late - 3;
+  const lateGame = currentView === 'game' && state.round >= late; // Phase 4 決戰邊緣壓暗（狀態推導，重連不重播轉場）
   document.body.className =
     (settings.anim && !settings.reduced ? 'anim' : '') +
     (settings.ambience && !settings.reduced ? '' : ' no-ambience') +
-    (tideHigh ? ' tide-high' : '') +
+    (tideHigh ? ' tide-high' : '') + (lateGame ? ' late-game' : '') +
     (settings.fxLevel === 'off' || settings.reduced || !settings.anim ? ' fx-off' : settings.fxLevel === 'low' ? ' fx-low' : ' fx-high');
   syncArtVideos();
 }
@@ -6790,6 +7135,8 @@ function applySettingsUI()       {
   setChecked('set-reduced', settings.reduced);
   const fxSel = el('set-fx-level')                            ;
   if (fxSel) fxSel.value = settings.fxLevel || 'high';
+  const cutinSel = el('set-cutin')                            ;
+  if (cutinSel) cutinSel.value = settings.cutin || 'full';
   const setRange = (id        , v        )       => {
     const input = el(id)                           ;
     if (input) input.value = String(v);
@@ -7439,6 +7786,7 @@ function leaveCellPreview(x        , y        )       {
 /** Touch tap on a destination: preview first, confirm executes (mobile zero-guess). */
 function pvIsTouchClick()          { return Date.now() - pvTouchAt < 700; }
 function armPendingMove(x        , y        )       {
+  trailFadeOut(); // Phase 4 己方落子預覽即淡出對手軌跡
   pendingMoveCell = { x, y };
   hoverPreviewKey = '';
   hoverPreview = null;
@@ -9309,6 +9657,7 @@ function ctlCancelSelection()          {
 /** 1–4 預選：技能在前、判令卡在後，順序與面板列出一致。 */
 function ctlPreselect(index        )          {
   if (spectating || pendingSubmit || casting || !myTurn() || state.phase !== 'skill') return false;
+  trailFadeOut(); // Phase 4 快捷鍵/拇指列預選技能即淡出對手軌跡
   const skills = legalSkills(state);
   if (index < skills.length) {
     const action = skills[index];
@@ -9638,6 +9987,11 @@ function wireShell()       {
   el('set-fx-level')?.addEventListener('change', () => {
     const sel = el('set-fx-level')                     ;
     settings.fxLevel = sel.value; settings.fxUserChoice = true;
+    saveShellSettings(); applySettingsUI(); render();
+  });
+  el('set-cutin')?.addEventListener('change', () => {
+    const sel = el('set-cutin')                     ;
+    settings.cutin = sel.value; // full/lite/off，saveShellSettings 持久化
     saveShellSettings(); applySettingsUI(); render();
   });
   bindToggle('set-anim2', (on) => { settings.anim = on; });

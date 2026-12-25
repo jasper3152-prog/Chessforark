@@ -54,6 +54,7 @@ let settings = {
   music: false, musicVol: 40, view25: true, ambience: true, reduced: false,
   ghostConfirm: true, autoEndTurn: false,
   theme: 'terminal', linePack: 'lines-default', userViewChoice: false, fxLevel: 'high', fxUserChoice: false,
+  cutin: 'full', // Phase 4 立繪切入：full/lite/off（設定頁持久化）
 };
 let winnerSide: Side | null = null; // server winner (resign may not set state.winner)
 let endReasonText: string | null = null;

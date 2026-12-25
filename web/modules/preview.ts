@@ -132,6 +132,7 @@ function leaveCellPreview(x: number, y: number): void {
 /** Touch tap on a destination: preview first, confirm executes (mobile zero-guess). */
 function pvIsTouchClick(): boolean { return Date.now() - pvTouchAt < 700; }
 function armPendingMove(x: number, y: number): void {
+  trailFadeOut(); // Phase 4 己方落子預覽即淡出對手軌跡
   pendingMoveCell = { x, y };
   hoverPreviewKey = '';
   hoverPreview = null;

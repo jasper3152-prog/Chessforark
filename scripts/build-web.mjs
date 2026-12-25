@@ -10,13 +10,13 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-// Order matters: engine/content/ai/preview-core -> state -> timeline -> sequencer ->
+// Order matters: engine/content/ai/preview-core -> state -> timeline -> sequencer -> presentation ->
 // synth -> audio -> online -> board -> game -> backend -> shell -> figures ->
 // preview (DOM) -> tactical-hud -> hud -> growth -> entry (boot). Function declarations
 // hoist across the shared scope; top-level state initializes in this order.
 const parts = [
   'src/engine.ts', 'src/content.ts', 'src/ai.ts', 'src/preview.ts',
-  'web/modules/state.ts', 'web/modules/timeline.ts', 'web/modules/sequencer.ts',
+  'web/modules/state.ts', 'web/modules/timeline.ts', 'web/modules/sequencer.ts', 'web/modules/presentation.ts',
   'web/modules/synth.ts', 'web/modules/audio.ts',
   'web/modules/online.ts', 'web/modules/board.ts', 'web/modules/game.ts',
   'web/modules/backend.ts', 'web/modules/shell.ts', 'web/modules/figures.ts',

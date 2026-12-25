@@ -166,7 +166,10 @@
             <div id="board-wrap">
               <div id="board" class="view-25 anim" role="group" aria-label="棋盤，8 乘 8" aria-describedby="board-help"></div>
               <canvas id="fx-canvas" aria-hidden="true"></canvas>
+              <div id="trail-layer" aria-hidden="true"></div>
               <div id="seq-overlay" aria-hidden="true"></div>
+              <div id="cutin-layer" aria-hidden="true"></div>
+              <div id="late-layer" aria-hidden="true"></div>
               <div id="seq-controls" hidden>
                 <button id="seq-speed" type="button" aria-label="演出速度，目前 1 倍，點擊切換">演出 ×1</button>
                 <button id="seq-skip" type="button" aria-label="跳過演出">跳過演出</button>
@@ -343,6 +346,12 @@
               <option value="off">關</option>
               <option value="low">低</option>
               <option value="high" selected>高</option>
+            </select></div>
+          <div class="setting-row"><span class="s-label">立繪切入（關鍵事件）<span class="s-en">Cut-In</span></span>
+            <select id="set-cutin" aria-label="立繪切入">
+              <option value="full" selected>完整</option>
+              <option value="lite">精簡</option>
+              <option value="off">關閉</option>
             </select></div>
           <div class="setting-row"><span class="s-label">減少動態<span class="s-en">Reduced Motion</span></span>
             <label class="toggle"><input type="checkbox" id="set-reduced"> 開啟</label></div>

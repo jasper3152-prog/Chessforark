@@ -9,9 +9,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
-
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-
 class El {
   static active = null;
   constructor(tag) {
@@ -81,12 +79,11 @@ class El {
   }
   focus() { El.active = this; }
 }
-
 // Build the stub from the real index.html: every id, checked and hidden state.
 const indexHtml = readFileSync(join(root, 'web/index.html'), 'utf8');
 // Stage A structure: logic in web/modules/*.ts + thin web/app.ts entry,
 // styles in web/styles*.css. Assertions scan the same total source as before.
-const appTs = ['state', 'timeline', 'sequencer', 'synth', 'audio', 'online', 'board', 'game', 'backend', 'shell', 'figures', 'preview', 'tactical-hud', 'hud', 'growth', 'controls']
+const appTs = ['state', 'timeline', 'sequencer', 'presentation', 'synth', 'audio', 'online', 'board', 'game', 'backend', 'shell', 'figures', 'preview', 'tactical-hud', 'hud', 'growth', 'controls']
   .map((m) => readFileSync(join(root, 'web/modules/' + m + '.ts'), 'utf8')).join('\n')
   + '\n' + readFileSync(join(root, 'web/app.ts'), 'utf8')
   + '\n' + readFileSync(join(root, 'src/preview.ts'), 'utf8');
@@ -119,7 +116,7 @@ for (const id of ['board', 'status', 'skills', 'log', 'difficulty', 'restart', '
   'set-voice', 'set-subtitle', 'set-master-vol', 'set-voice-vol', 'set-sfx-vol', 'set-music', 'set-music-vol',
   'set-view25', 'set-ambience', 'set-reduced', 'ambience', 'selected-art', 'fx-canvas', 'fx-screen', 'set-fx-level',
   'online-lobby', 'online-status', 'online-matchbar', 'room-copy', 'room-reconnect',
-  'seq-overlay', 'seq-controls', 'seq-skip', 'seq-speed', 'tactical-hud', 'tactical-preview',
+  'seq-overlay', 'seq-controls', 'seq-skip', 'seq-speed', 'trail-layer', 'cutin-layer', 'late-layer', 'set-cutin', 'tactical-hud', 'tactical-preview',
   'thumb-bar', 'thumb-confirm', 'thumb-end', 'thumb-skill', 'thumb-card', 'shortcut-hints', 'set-auto-end', 'set-auto-end2']) {
   if (!byId[id]) throw new Error('index.html missing required id: ' + id);
 }
@@ -169,7 +166,6 @@ const sandbox = {
 };
 vm.createContext(sandbox);
 vm.runInContext(readFileSync(join(root, 'web/bundle.js'), 'utf8'), sandbox);
-
 const board = byId.board;
 if (board.children.length !== 64) throw new Error('board should have 64 cells, got ' + board.children.length);
 if (!byId.status.textContent.includes('你的回合')) throw new Error('status missing turn info: ' + byId.status.textContent);
@@ -181,22 +177,16 @@ const hudNodes = walkHud(byId['tactical-hud']);
 const hudHas = (cls) => hudNodes.filter((n) => (n.className || '').split(/\s+/).includes(cls));
 if (hudHas('thud-side').length !== 2) throw new Error('HUD should have two side cards');
 if (hudHas('thud-pip').length !== 10) throw new Error('HUD resource slots should have 5+5 pips, got ' + hudHas('thud-pip').length);
-if (hudHas('lit').filter((n) => (n.className || '').includes('thud-pip')).length !== 5) {
-  throw new Error('HUD lit pips should match opening resources 3+2');
-}
+if (hudHas('lit').filter((n) => (n.className || '').includes('thud-pip')).length !== 5) { throw new Error('HUD lit pips should match opening resources 3+2'); }
 const tug = hudHas('thud-tug')[0];
-if (!tug || tug.dataset.light !== '16' || tug.dataset.sea !== '16' || tug.dataset.normal !== '32') {
-  throw new Error('territory tug bar counts wrong: ' + JSON.stringify(tug && tug.dataset));
-}
+if (!tug || tug.dataset.light !== '16' || tug.dataset.sea !== '16' || tug.dataset.normal !== '32') { throw new Error('territory tug bar counts wrong: ' + JSON.stringify(tug && tug.dataset)); }
 if (hudHas('thud-tug-frontier').length !== 2) throw new Error('tug bar frontier markers missing');
 const tideBar = hudHas('thud-tide-bar')[0];
 if (!tideBar || tideBar.dataset.pct !== '7') throw new Error('full-tide countdown progress bar missing/wrong pct: ' + (tideBar && tideBar.dataset.pct));
 if (!byId['tactical-hud'].textContent.includes('距滿潮決戰 13 回合')) throw new Error('full-tide countdown missing: ' + byId['tactical-hud'].textContent);
 if (!byId['tactical-hud'].textContent.includes('第 14 回合護盾消散')) throw new Error('countdown shield-dissolve note missing');
 if ((byId['tactical-hud'].textContent.match(/核心護盾尚存/g) || []).length !== 2) throw new Error('both core shields should show intact');
-if (!byId['tactical-hud'].textContent.includes('1 移動') || !byId['tactical-hud'].textContent.includes('2 技能')) {
-  throw new Error('phase indicator missing');
-}
+if (!byId['tactical-hud'].textContent.includes('1 移動') || !byId['tactical-hud'].textContent.includes('2 技能')) { throw new Error('phase indicator missing'); }
 if (byId['tactical-preview'].dataset.pvKind !== 'idle') throw new Error('preview strip should start idle');
 if (!byId['tactical-preview'].textContent.includes('懸停或點選')) throw new Error('preview idle hint missing');
 // Keyword rule bubble: open 燈火, switch to 受困, close.
@@ -209,7 +199,6 @@ bubble = walkHud(byId['tactical-hud']).find((n) => (n.className || '').includes(
 if (!bubble || bubble.dataset.kw !== '受困' || !bubble.textContent.includes('不能移動')) throw new Error('keyword bubble 受困 missing');
 walkHud(bubble).find((n) => (n.className || '').includes('kw-bubble-close')).click();
 if (walkHud(byId['tactical-hud']).some((n) => (n.className || '').includes('kw-bubble'))) throw new Error('keyword bubble should close');
-
 // Accessibility: every cell is a labelled button with coordinate + terrain.
 for (const cell of board.children) {
   const label = cell.getAttribute('aria-label') || '';
@@ -230,31 +219,20 @@ if (tabStops()[0] !== startCell) throw new Error('ArrowLeft did not return rovin
 // Coordinate labels exist on the displayed edges (rank numbers + file letters).
 const coordText = board.children.flatMap((c) => c.children)
   .filter((n) => n.className.includes('coord')).map((n) => n.textContent).join('');
-if (!coordText.includes('8') || !coordText.includes('a') || !coordText.includes('h')) {
-  throw new Error('coordinate labels missing: ' + coordText);
-}
+if (!coordText.includes('8') || !coordText.includes('a') || !coordText.includes('h')) { throw new Error('coordinate labels missing: ' + coordText); }
 // Connection indicator + banner + sound default.
-if (!byId['conn-label'].textContent.includes('離線')) {
-  throw new Error('conn label should show offline: ' + byId['conn-label'].textContent);
-}
-if (!byId['conn-dot'].className.includes('offline')) {
-  throw new Error('conn dot should be offline: ' + byId['conn-dot'].className);
-}
+if (!byId['conn-label'].textContent.includes('離線')) { throw new Error('conn label should show offline: ' + byId['conn-label'].textContent); }
+if (!byId['conn-dot'].className.includes('offline')) { throw new Error('conn dot should be offline: ' + byId['conn-dot'].className); }
 if (!byId['result-banner'].hidden) throw new Error('result banner should start hidden');
 if (byId['set-sound'].checked !== false) throw new Error('sound toggle must default to off');
 if (byId['set-ghost'].checked !== true) throw new Error('ghost preview confirm must default on');
 // Skills panel shows a friendly empty state before the skill phase.
-if (!byId.skills.textContent.includes('技能')) {
-  throw new Error('skills empty state missing: ' + byId.skills.textContent);
-}
-
+if (!byId.skills.textContent.includes('技能')) { throw new Error('skills empty state missing: ' + byId.skills.textContent); }
 // Select tribunal pawn at (4,6) -> index 6*8+4, then move to (4,4).
 board.children[6 * 8 + 4].click();
 const selected = board.children.find((c) => c.classList.contains('selected'));
 if (!selected) throw new Error('selected cell highlight missing after pawn click');
-if (!(selected.getAttribute('aria-label') || '').includes('已選取')) {
-  throw new Error('selected aria-label missing 已選取');
-}
+if (!(selected.getAttribute('aria-label') || '').includes('已選取')) { throw new Error('selected aria-label missing 已選取'); }
 const legal = board.children.filter((c) => c.classList.contains('legal') || c.classList.contains('capture'));
 if (!legal.length) throw new Error('legal move hints missing after selection');
 // 階段 D zero-guess hover preview: ghost + arrow + panel, state untouched.
@@ -275,9 +253,7 @@ if (pvWalk(destCell).some((n) => (n.className || '').includes('pv-ghost'))) thro
 if (byId['tactical-preview'].dataset.pvKind !== 'idle') throw new Error('preview panel should return to idle');
 // Keyboard focus previews too.
 board.children[5 * 8 + 4].dispatchEvent({ type: 'focus' });
-if (!pvWalk(board.children[5 * 8 + 4]).some((n) => (n.className || '').includes('pv-ghost'))) {
-  throw new Error('focus preview ghost missing');
-}
+if (!pvWalk(board.children[5 * 8 + 4]).some((n) => (n.className || '').includes('pv-ghost'))) { throw new Error('focus preview ghost missing'); }
 // Phase 2 ghost preview confirm (default on): first click only previews,
 // state untouched, confirm button executes; resource/skill outlook shown.
 board.children[4 * 8 + 4].click();
@@ -286,42 +262,26 @@ if (byId.log.textContent.includes('可由任一友軍放一次技能')) throw ne
 for (const needle of ['移動後技能', '確認移動']) {
   if (!byId['tactical-preview'].textContent.includes(needle)) throw new Error('ghost preview panel missing: ' + needle);
 }
-if (!pvWalk(board.children[4 * 8 + 4]).some((n) => (n.className || '').includes('pv-ghost'))) {
-  throw new Error('ghost piece missing at armed destination');
-}
+if (!pvWalk(board.children[4 * 8 + 4]).some((n) => (n.className || '').includes('pv-ghost'))) { throw new Error('ghost piece missing at armed destination'); }
 const confirmBtn = pvWalk(byId['tactical-preview']).find((n) => (n.className || '').includes('pv-confirm'));
 if (!confirmBtn) throw new Error('ghost confirm button missing');
 confirmBtn.click();
 if (byId['tactical-preview'].dataset.pvKind === 'move') throw new Error('stale move preview must not survive the move');
-if (!byId.log.textContent.includes('可由任一友軍放一次技能')) {
-  throw new Error('after move, skill phase not reached: ' + byId.log.textContent);
-}
+if (!byId.log.textContent.includes('可由任一友軍放一次技能')) { throw new Error('after move, skill phase not reached: ' + byId.log.textContent); }
 // Action Sequencer: player move entered the event-stream queue as a glide step
 // within the 900ms budget, then drained (stub timers run synchronously).
 const seqOverlay = byId['seq-overlay'];
-if (!(seqOverlay.dataset.seqLast || '').includes('move') || !(seqOverlay.dataset.seqLast || '').includes('glide')) {
-  throw new Error('sequencer move/glide step missing: ' + seqOverlay.dataset.seqLast);
-}
-if (!(Number(seqOverlay.dataset.seqMs) > 0 && Number(seqOverlay.dataset.seqMs) <= 900)) {
-  throw new Error('sequencer step over 900ms budget: ' + seqOverlay.dataset.seqMs);
-}
+if (!(seqOverlay.dataset.seqLast || '').includes('move') || !(seqOverlay.dataset.seqLast || '').includes('glide')) { throw new Error('sequencer move/glide step missing: ' + seqOverlay.dataset.seqLast); }
+if (!(Number(seqOverlay.dataset.seqMs) > 0 && Number(seqOverlay.dataset.seqMs) <= 900)) { throw new Error('sequencer step over 900ms budget: ' + seqOverlay.dataset.seqMs); }
 if (!byId['seq-controls'].hidden) throw new Error('seq controls should hide after queue drains');
 // Audio cue alignment: glide friction at glide phase, stone land at impact.
 const audioHist1 = seqOverlay.dataset.audioHistory || '';
-if (!audioHist1.includes('glide:slide') || !audioHist1.includes('impact:land')) {
-  throw new Error('audio cues not aligned to sequencer phases: ' + audioHist1);
-}
-if (bodyEl.dataset.bgmStage !== 'home' && bodyEl.dataset.bgmStage !== 'scout') {
-  throw new Error('bgm stage telemetry missing: ' + bodyEl.dataset.bgmStage);
-}
+if (!audioHist1.includes('glide:slide') || !audioHist1.includes('impact:land')) { throw new Error('audio cues not aligned to sequencer phases: ' + audioHist1); }
+if (bodyEl.dataset.bgmStage !== 'home' && bodyEl.dataset.bgmStage !== 'scout') { throw new Error('bgm stage telemetry missing: ' + bodyEl.dataset.bgmStage); }
 // Skill cards explain cost + cooldown; end-turn stays a direct child button.
 const skillCards = byId.skills.children.filter((b) => b.className.includes('skill-card'));
-if (skillCards.length && !skillCards.every((b) => b.textContent.includes('成本') && b.textContent.includes('冷卻'))) {
-  throw new Error('skill cards missing cost/cooldown text');
-}
-if (skillCards.length && !skillCards.every((b) => b.textContent.includes('預覽：'))) {
-  throw new Error('skill cards missing tactical preview summary');
-}
+if (skillCards.length && !skillCards.every((b) => b.textContent.includes('成本') && b.textContent.includes('冷卻'))) { throw new Error('skill cards missing cost/cooldown text'); }
+if (skillCards.length && !skillCards.every((b) => b.textContent.includes('預覽：'))) { throw new Error('skill cards missing tactical preview summary'); }
 let endButton = byId.skills.children.find((b) => b.textContent.includes('結束回合'));
 if (!endButton) throw new Error('end turn button missing');
 // 階段 D: hovering a skill target square on the board previews that skill
@@ -332,17 +292,11 @@ for (const needle of ['技能預覽', '交換', '成本', '最終落點', '影�
   if (!byId['tactical-preview'].textContent.includes(needle)) throw new Error('skill preview panel missing: ' + needle);
 }
 const pvWalk2 = (node, out = []) => { out.push(node); for (const c of node.children) pvWalk2(c, out); return out; };
-if (!pvWalk2(board.children[7 * 8 + 4]).some((n) => (n.className || '').includes('pv-ghost'))) {
-  throw new Error('skill preview ghost missing on target square');
-}
+if (!pvWalk2(board.children[7 * 8 + 4]).some((n) => (n.className || '').includes('pv-ghost'))) { throw new Error('skill preview ghost missing on target square'); }
 endButton = byId.skills.children.find((b) => b.textContent.includes('結束回合'));
 endButton.click(); // AI responds synchronously via stubbed setTimeout
-if (!byId.log.textContent.includes('海嗣')) {
-  throw new Error('AI did not respond: ' + byId.log.textContent);
-}
-if (!byId.status.textContent.includes('你的回合')) {
-  throw new Error('turn did not return to player: ' + byId.status.textContent);
-}
+if (!byId.log.textContent.includes('海嗣')) { throw new Error('AI did not respond: ' + byId.log.textContent); }
+if (!byId.status.textContent.includes('你的回合')) { throw new Error('turn did not return to player: ' + byId.status.textContent); }
 // Capture figure animation state immediately: fx animations play once, so a
 // later re-render legitimately returns figures to idle.
 const walkEarly = (node, out = []) => { out.push(node); for (const c of node.children) walkEarly(c, out); return out; };
@@ -352,15 +306,17 @@ const animStatesAfterAi = new Set(walkEarly(board)
 // AI turn readability: opponent step carries trajectory arrow + glide in the
 // same pipeline, still within budget.
 const seqHistory = seqOverlay.dataset.seqHistory || '';
-if (!seqHistory.includes('arrow') || !seqHistory.includes('glide')) {
-  throw new Error('sequencer AI arrow/glide missing: ' + seqHistory);
+if (!seqHistory.includes('arrow') || !seqHistory.includes('glide')) { throw new Error('sequencer AI arrow/glide missing: ' + seqHistory); }
+if (!(Number(seqOverlay.dataset.seqMs) <= 900)) { throw new Error('sequencer AI step over 900ms budget: ' + seqOverlay.dataset.seqMs); }
+// Phase 4 軌跡常駐：AI 演出結束後軌跡仍在（move 段、海嗣側），選己方棋子才淡出。
+const trailLayer = byId['trail-layer'];
+if (trailLayer.dataset.trailState !== 'show' || Number(trailLayer.dataset.trailCount) < 1 ||
+    trailLayer.dataset.trailSide !== 'seaborn' || !(trailLayer.dataset.trailKinds || '').includes('move')) {
+  throw new Error('opponent trail should persist after AI turn: ' + JSON.stringify(trailLayer.dataset));
 }
-if (!(Number(seqOverlay.dataset.seqMs) <= 900)) {
-  throw new Error('sequencer AI step over 900ms budget: ' + seqOverlay.dataset.seqMs);
-}
-if (!(Number(seqOverlay.dataset.seqSteps) >= 2)) {
-  throw new Error('sequencer should have played player+AI steps: ' + seqOverlay.dataset.seqSteps);
-}
+board.children.find((c) => (c.getAttribute('aria-label') || '').includes('可選取')).click();
+if (Number(trailLayer.dataset.trailCount) !== 0) throw new Error('trail should fade when player starts operating');
+if (!(Number(seqOverlay.dataset.seqSteps) >= 2)) { throw new Error('sequencer should have played player+AI steps: ' + seqOverlay.dataset.seqSteps); }
 // Accelerate toggle is live; skip while idle is a harmless no-op.
 byId['seq-speed'].click();
 if (seqOverlay.dataset.seqSpeed !== '2') throw new Error('seq speed should toggle to 2: ' + seqOverlay.dataset.seqSpeed);
@@ -379,15 +335,15 @@ for (const cell of board.children) {
   if (dest) { dest.click(); dest.click(); seqMoved = true; break; } // ghost preview: second click same cell confirms
 }
 if (!seqMoved) throw new Error('fx-off sequencer test could not move');
-if (seqOverlay.dataset.seqMode !== 'instant') {
-  throw new Error('fx-off step should be instant: ' + seqOverlay.dataset.seqMode);
-}
+if (seqOverlay.dataset.seqMode !== 'instant') { throw new Error('fx-off step should be instant: ' + seqOverlay.dataset.seqMode); }
 if (seqOverlay.children.length !== 0) throw new Error('instant step must not build overlay stage');
-if (!(seqOverlay.dataset.audioHistory || '').includes('impact:')) {
-  throw new Error('fx-off instant step must still fire impact audio cue');
-}
+if (!(seqOverlay.dataset.audioHistory || '').includes('impact:')) { throw new Error('fx-off instant step must still fire impact audio cue'); }
 byId['set-fx-level'].value = 'high';
 byId['set-fx-level'].dispatchEvent({ type: 'change' });
+// Phase 4 cut-in 設定：lite 寫入持久化 shell settings，再切回 full。
+byId['set-cutin'].value = 'lite'; byId['set-cutin'].dispatchEvent({ type: 'change' });
+if (!(storage.get('chessforark-shell-v1') || '').includes('"cutin":"lite"')) throw new Error('cutin lite setting not persisted');
+byId['set-cutin'].value = 'full'; byId['set-cutin'].dispatchEvent({ type: 'change' });
 // ---------- shell: views, files, chapter, daily, shop ----------
 const walk = (node, out = []) => { out.push(node); for (const c of node.children) walk(c, out); return out; };
 const hasClass = (node, cls) => (node.className || node.getAttribute('class') || '').split(/\s+/).includes(cls);
@@ -425,21 +381,16 @@ if (previewBtns().length !== 4) throw new Error('every theme needs a preview but
 previewBtns()[1].click(); // lantern (unowned): preview only
 if (byId['shop-preview'].hidden) throw new Error('shop preview bar should show');
 if (!byId['shop-preview'].textContent.includes('預覽中')) throw new Error('preview bar should label preview state');
-if (documentElementEl.getAttribute('data-theme') !== 'lantern') {
-  throw new Error('theme preview should temporarily apply: ' + documentElementEl.getAttribute('data-theme'));
-}
+if (documentElementEl.getAttribute('data-theme') !== 'lantern') { throw new Error('theme preview should temporarily apply: ' + documentElementEl.getAttribute('data-theme')); }
 walk(byId['shop-preview']).find((n) => (n.className || '').includes('shop-preview-cancel')).click();
 if (!byId['shop-preview'].hidden) throw new Error('cancel should hide preview bar');
-if (documentElementEl.getAttribute('data-theme') !== 'terminal') {
-  throw new Error('cancel preview must restore equipped theme');
-}
+if (documentElementEl.getAttribute('data-theme') !== 'terminal') { throw new Error('cancel preview must restore equipped theme'); }
 const linePreviewBtns = walk(byId['shop-lines-grid'])
   .filter((n) => (n.className || '').includes('shop-preview-btn'));
 linePreviewBtns[1].click();
 if (!byId['shop-preview'].textContent.includes('台詞範例')) throw new Error('line pack preview sample missing');
 walk(byId['shop-preview']).find((n) => (n.className || '').includes('shop-preview-cancel')).click();
 if (!byId['shop-preview'].hidden) throw new Error('line pack preview cancel should hide bar');
-
 // ---------- mini figures, terrain fx, 2.5D ----------
 navBtns[4].click(); // game view
 const pieces = walk(board).filter((n) => hasClass(n, 'piece'));
@@ -453,12 +404,8 @@ for (const piece of pieces) {
   if (!piece.children.some((c) => hasClass(c, 'nameplate'))) throw new Error('piece missing nameplate (colorblind aid)');
   if (!hasClass(piece, 'face-left') && !hasClass(piece, 'face-right')) throw new Error('piece missing facing class');
 }
-if (!pieces.some((n) => hasClass(n, 'face-left')) || !pieces.some((n) => hasClass(n, 'face-right'))) {
-  throw new Error('factions should face opposite directions');
-}
-if (![...animStatesAfterAi].some((s) => s && s !== 'anim-idle')) {
-  throw new Error('no non-idle animation state after AI move: ' + [...animStatesAfterAi]);
-}
+if (!pieces.some((n) => hasClass(n, 'face-left')) || !pieces.some((n) => hasClass(n, 'face-right'))) { throw new Error('factions should face opposite directions'); }
+if (![...animStatesAfterAi].some((s) => s && s !== 'anim-idle')) { throw new Error('no non-idle animation state after AI move: ' + [...animStatesAfterAi]); }
 for (const state of ['idle', 'move', 'attack', 'hit', 'skill', 'trapped', 'down', 'victory']) {
   if (!pageSource.includes('.anim-' + state)) throw new Error('missing figure animation CSS: ' + state);
 }
@@ -511,7 +458,6 @@ for (const needle of ['online-versus', 'online-player', 'matchbar', 'match-clock
 if (!byId['replay-exit'].hidden) throw new Error('replay-exit should start hidden');
 if (byId['set-voice'].checked !== false) throw new Error('voice should default off (opt-in)');
 if (byId['set-subtitle'].checked !== true) throw new Error('subtitles should default on');
-
 // ---------- voice table ----------
 const voiceEntries = [...appTs.matchAll(/\{ id: '([a-z]+-\d+)', file: '([^']+)', trigger: '([a-zA-Z]+)', ja: '[^']+', zh: '[^']+' \}/g)];
 if (voiceEntries.length < 20) throw new Error('voice lines should be >= 20, got ' + voiceEntries.length);
@@ -520,7 +466,6 @@ for (const t of ['login', 'select', 'move', 'skill', 'trapped', 'capture', 'brea
   if (!triggers.has(t)) throw new Error('voice trigger missing: ' + t);
 }
 if (new Set(voiceEntries.map((m) => m[2])).size !== voiceEntries.length) throw new Error('voice files must be unique');
-
 // ---------- design-system banned list ----------
 const banned = [
   [/backdrop-filter/, 'glassmorphism backdrop-filter'],
@@ -554,8 +499,7 @@ const sw = readFileSync(join(root, 'web/sw.js'), 'utf8');
 if (!sw.includes('chessforark-v3') || !sw.includes('fetch(event.request)')) throw new Error('SW must be versioned network-first');
 const manifest = JSON.parse(readFileSync(join(root, 'web/manifest.json'), 'utf8'));
 if (manifest.theme_color !== '#1B1B1B') throw new Error('manifest theme color mismatch');
-console.log('shell ok: home/files(12)/chapter(8)/daily/shop views, theme + local-record labels verified');
-console.log('figures ok: ' + pieces.length + ' refined chibi figures, facing + nameplates, sea-fx=' + seaFx.length + ' light-fx=' + lightFx.length + ' stone-fx=' + stoneFx.length + ', 2.5D toggle verified');
+console.log('shell ok: home/files(12)/chapter(8)/daily/shop views, theme + local-record labels verified'); console.log('figures ok: ' + pieces.length + ' refined chibi figures, facing + nameplates, sea-fx=' + seaFx.length + ' light-fx=' + lightFx.length + ' stone-fx=' + stoneFx.length + ', 2.5D toggle verified');
 console.log('art ok: portraits + Irene idle/win video + fallback + whole-game parallax verified');
 for (const needle of ['spawnBoardFx', 'FX_CAP', 'fxPalette', 'screenFx', 'fxLevel']) {
   if (!appTs.includes(needle)) throw new Error('FX system missing: ' + needle);
@@ -571,8 +515,7 @@ for (const needle of ['fx-screen-tide-surge', 'fx-screen-win-rain', 'fx-screen-l
 for (const needle of ['fx-hitstop', 'drag', 'Three beats']) {
   if (!appTs.includes(needle) && !pageSource.includes(needle)) throw new Error('FX refinement missing: ' + needle);
 }
-console.log('fx ok: faction particle system + 12 skill signatures + screen FX + intensity setting verified');
-console.log('fx refinement ok: anticipation/impact/dissipation + hitstop + drag physics verified');
+console.log('fx ok: faction particle system + 12 skill signatures + screen FX + intensity setting verified'); console.log('fx refinement ok: anticipation/impact/dissipation + hitstop + drag physics verified');
 // Action Sequencer structure: event-stream queue, beat registry (open/closed),
 // timeline budget, skip/speed/instant, no-replay watermark, faction language.
 for (const needle of ['SEQ_BUDGET_MS = 900', 'registerSeqBeatRule', 'SEQ_BEAT_RULES', 'SEQ_SKILL_FX', 'SEQ_CARD_FX',
@@ -592,8 +535,7 @@ for (const needle of ['#seq-overlay', '#seq-controls', '.seq-stage', '.seq-ghost
   'seq-arrow-flow', 'side-tribunal', 'side-seaborn']) {
   if (!pageSource.includes(needle)) throw new Error('sequencer CSS missing: ' + needle);
 }
-console.log('sequencer ok: event-stream queue + glide/arrow/banner/floater/ripple + 900ms budget + skip/speed/instant verified');
-console.log('online ok: lobby versus + nameplates + matchbar/clock + reconnect + settlement comparison verified');
+console.log('sequencer ok: event-stream queue + glide/arrow/banner/floater/ripple + 900ms budget + skip/speed/instant verified'); console.log('online ok: lobby versus + nameplates + matchbar/clock + reconnect + settlement comparison verified');
 for (const needle of ['FX_CAP = { off: 0, low: 180, high: 560 }', 'devicePixelRatio', 'pushParticle',
   'secondaryShape', 'lighthouse', 'sparkles', 'fig-eye']) {
   if (!appTs.includes(needle) && !pageSource.includes(needle)) throw new Error('quality-first upgrade missing: ' + needle);
@@ -613,9 +555,7 @@ for (const needle of ['renderCommandPanel', 'skillIconSvg', 'castWithCharge', 'p
 for (const needle of ['.command-panel', '.command-scan', '.skill-icon-ring', '.cost-pip', '.command-op', '.choice-card', '.task-row', '.signin-day']) {
   if (!pageSource.includes(needle)) throw new Error('command/audit CSS missing: ' + needle);
 }
-console.log('command ok: deploy/skill panel + preview range + charge cast + unified choices verified');
-console.log('cohesion ok: one type/spacing/color/icon/easing/light language across all views verified');
-
+console.log('command ok: deploy/skill panel + preview range + charge cast + unified choices verified'); console.log('cohesion ok: one type/spacing/color/icon/easing/light language across all views verified');
 // ---------- Audio Engine 階段C：合成註冊表/混音/ducking/BGM/音檔替換 ----------
 const sfxEntries = [...appTs.matchAll(/registerSfx\('([^']+)', \{ label: '([^']+)', file: '([^']+)', gain: [0-9.]+, layers: \[([\s\S]*?)\n\] \}\);/g)];
 if (sfxEntries.length < 24) throw new Error('sfx registry should have >= 24 sounds, got ' + sfxEntries.length);
@@ -636,9 +576,7 @@ for (const [, name, , file, layers] of sfxEntries) {
     throw new Error('README sfx naming table missing: ' + name);
   }
 }
-if (appTs.includes("[[660, 0, 'sine']]") || appTs.includes('notes: Record<SoundKind')) {
-  throw new Error('old 8-bit blip table must be gone');
-}
+if (appTs.includes("[[660, 0, 'sine']]") || appTs.includes('notes: Record<SoundKind')) { throw new Error('old 8-bit blip table must be gone'); }
 for (const needle of ['registerSfx', 'createDynamicsCompressor', 'masterBus', 'sfxBus', 'musicBus', 'duckGain',
   'DUCK_FACTOR = 0.6', 'duckBgm(true)', 'duckBgm(false)', 'voiceTrackVolume', 'applyMixerVolumes',
   'masterVol', 'probeSfxFile', 'probeAllSfx', "sfx/' + def.file + '.mp3'", "sfx/' + def.file + '.ogg'",
@@ -650,23 +588,15 @@ for (const needle of ['registerSfx', 'createDynamicsCompressor', 'masterBus', 's
 }
 // Voice ducking wired to both mp3 playback and speechSynthesis fallback.
 if ((appTs.match(/duckBgm\(true\)/g) || []).length < 2) throw new Error('ducking must cover mp3 + TTS voice');
-if (!appTs.includes("addEventListener('playing'") || !appTs.includes("addEventListener('ended'")) {
-  throw new Error('voice ducking must hook playing/ended');
-}
+if (!appTs.includes("addEventListener('playing'") || !appTs.includes("addEventListener('ended'")) { throw new Error('voice ducking must hook playing/ended'); }
 // BGM stage telemetry at runtime: in game view, early rounds -> scout; not ducking.
-if (bodyEl.dataset.bgmStage !== 'scout') {
-  throw new Error('bgm stage should be scout in early game view: ' + bodyEl.dataset.bgmStage);
-}
+if (bodyEl.dataset.bgmStage !== 'scout') { throw new Error('bgm stage should be scout in early game view: ' + bodyEl.dataset.bgmStage); }
 if (bodyEl.dataset.ducking !== 'off') throw new Error('ducking should be off without voice');
 // Real-file replacement drop-in dir documented.
 const sfxReadme = readFileSync(join(root, 'web/sfx/README.md'), 'utf8');
-if (!sfxReadme.includes('capture.mp3') || !sfxReadme.includes('.ogg')) {
-  throw new Error('web/sfx/README.md must document mp3/ogg naming');
-}
-console.log('audio ok: ' + sfxEntries.length + ' multi-layer synth sfx + 4-track mixer/compressor + ducking + BGM stages + sfx file replacement verified');
-console.log('voice ok: ' + voiceEntries.length + ' original JP lines covering ' + triggers.size + ' triggers');
-console.log('design ok: banned-list self-check passed (no glass/emoji/large radius/heavy glow/overshoot/external URLs)');
-console.log('web smoke ok: board=64 cells, move+skill-phase+end-turn+AI response verified');
+if (!sfxReadme.includes('capture.mp3') || !sfxReadme.includes('.ogg')) { throw new Error('web/sfx/README.md must document mp3/ogg naming'); }
+console.log('audio ok: ' + sfxEntries.length + ' multi-layer synth sfx + 4-track mixer/compressor + ducking + BGM stages + sfx file replacement verified'); console.log('voice ok: ' + voiceEntries.length + ' original JP lines covering ' + triggers.size + ' triggers');
+console.log('design ok: banned-list self-check passed (no glass/emoji/large radius/heavy glow/overshoot/external URLs)'); console.log('web smoke ok: board=64 cells, move+skill-phase+end-turn+AI response verified');
 console.log('a11y ok: aria-labels, roving tabindex + arrow keys, coordinates, conn indicator, sound default off');
 // 階段 D structure: pure preview core + DOM overlay + tactical HUD + keywords.
 for (const needle of ['buildMovePreview', 'buildSkillPreview', 'buildCardPreview', 'previewThreatsAfter',
@@ -698,7 +628,6 @@ for (const needle of ['.settle-growth', '.settle-wallet', '.settle-count', 'sett
   if (!pageSource.includes(needle)) throw new Error('growth loop CSS missing: ' + needle);
 }
 console.log('growth ok: settlement feedback/count-up/missions/achievements + shop preview + same-mode restart verified');
-
 // ---------- Phase 3 操作流加速：拖曳/快捷鍵/快轉/自動結束/拇指列 ----------
 byId.restart.click(); // clean offline game for control-flow checks
 const docKey = (key, opts = {}) => {
@@ -717,12 +646,8 @@ const pointer = (type, cell, clientX, clientY) => {
     clientX, clientY, preventDefault: () => {}, stopPropagation: () => {} });
 };
 board.getBoundingClientRect = () => ({ left: 0, top: 0, width: 640, height: 640 });
-if (byId['set-auto-end'].checked !== false || byId['set-auto-end2'].checked !== false) {
-  throw new Error('auto-end-turn must default off');
-}
-if (byId['thumb-confirm'].disabled !== true || byId['thumb-end'].disabled !== true) {
-  throw new Error('thumb bar should start disabled in move phase');
-}
+if (byId['set-auto-end'].checked !== false || byId['set-auto-end2'].checked !== false) { throw new Error('auto-end-turn must default off'); }
+if (byId['thumb-confirm'].disabled !== true || byId['thumb-end'].disabled !== true) { throw new Error('thumb bar should start disabled in move phase'); }
 // Drag to an illegal square: ghost follows, piece bounces back, selection kept.
 pointer('pointerdown', cellAtXY(4, 6), 360, 520);
 pointer('pointermove', cellAtXY(4, 6), 40, 40);
@@ -793,5 +718,19 @@ for (const needle of ['#thumb-bar', '.drag-ghost', '.drag-source', '.cell.drag-o
 }
 if (!indexHtml.includes('id="shortcut-hints"') || !indexHtml.includes('Space 確認')) throw new Error('shortcut hints missing');
 console.log('controls ok: drag-drop + ghost confirm + shortcuts + thumb bar + auto-end guard verified');
-
-console.log('status:', byId.status.textContent);
+// ---------- Phase 4 演出補齊：軌跡常駐/cut-in/滿潮決戰/浮動字涵蓋 ----------
+for (const needle of ['trailObservePlan', 'trailFadeOut', 'renderTrailLayer', 'cutinShow', 'cutinMode', 'lateShow',
+  'presObservePlan', 'presOnMid', 'presOnImpact', 'presOnSkip', 'presReset', 'lateShownKey', 'lateShields',
+  'irene-skill', 'hunter-chain', 'shieldbreak', 'irene-pushed', 'irene-down', 'victory', "'cutin-' + id", '滿潮決戰—護盾消散', 'settings.cutin', "img.addEventListener('error'"]) {
+  if (!appTs.includes(needle)) throw new Error('phase4 presentation missing: ' + needle);
+}
+for (const needle of ['#trail-layer', '.trail-skill', '#cutin-layer', '.cutin-band', 'cutin-in', '.cutin-art',
+  '#late-layer', '.late-sweep', '.late-crack', '.late-banner', 'body.late-game', 'late-sweep']) {
+  if (!pageSource.includes(needle)) throw new Error('phase4 CSS missing: ' + needle);
+}
+// 浮動字涵蓋稽核：+N 燈火/破盾/受困/免疫抵消/標記/升變/連跳/擊退/護盾消散。
+for (const needle of ["'+' + delta + ' ' + label", '護盾碎裂', "'受困'", '免疫抵消', "'標記'", "'升變 '",
+  '嗜血連跳', '艾麗妮被擊退', '護盾消散', '解除受困', '護盾恢復']) {
+  if (!appTs.includes(needle)) throw new Error('floater coverage missing: ' + needle);
+}
+console.log('phase4 ok: persistent opponent trail + cut-in (full/lite/off) + full-tide transition + floater coverage verified'); console.log('status:', byId.status.textContent);

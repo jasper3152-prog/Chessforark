@@ -220,6 +220,7 @@ function render(): void {
   if (showFx && lastFx && !seqConsumeBoardFxSuppress()) spawnBoardFx(lastFx.kind, lastFx.side, lastFx.skill, lastFx.x, lastFx.y);
   fxFresh = false;
   seqApplyMask(); // arriving piece stays hidden until its glide lands
+  renderTrailLayer(); // Phase 4 軌跡常駐：翻轉/視角/設定變更即重繪座標
   renderSkills();
   renderCards();
   renderSelectedArt();
@@ -299,6 +300,7 @@ function skillIconSvg(side: Side, type: string): string {
 
 function castWithCharge(kind: 'skill' | 'card', actorId: string | null, event: GameEvent, label: string): void {
   if (casting || pendingSubmit) return;
+  trailFadeOut(); // Phase 4 己方施放技能/判令卡，軌跡淡出
   const actor = actorId ? getPiece(state, actorId) : null;
   message = (kind === 'skill' ? '技能蓄力：' : '判令卡：') + label;
   if (actor) { fxPieceId = actor.id; fxState = 'skill'; commandPieceId = actor.id; }

@@ -107,6 +107,11 @@ function wireShell(): void {
     settings.fxLevel = sel.value; settings.fxUserChoice = true;
     saveShellSettings(); applySettingsUI(); render();
   });
+  el('set-cutin')?.addEventListener('change', () => {
+    const sel = el('set-cutin') as HTMLSelectElement;
+    settings.cutin = sel.value; // full/lite/off，saveShellSettings 持久化
+    saveShellSettings(); applySettingsUI(); render();
+  });
   bindToggle('set-anim2', (on) => { settings.anim = on; });
   bindToggle('set-hints2', (on) => { settings.hints = on; });
   bindToggle('set-lines2', (on) => { settings.lines = on; });

@@ -200,10 +200,11 @@ function applyBodyClasses(): void {
   if (typeof document === 'undefined' || !document.body) return;
   const late = lateGameRoundFor(state.difficulty);
   const tideHigh = currentView === 'game' && !isOver() && state.round >= late - 3;
+  const lateGame = currentView === 'game' && state.round >= late; // Phase 4 決戰邊緣壓暗（狀態推導，重連不重播轉場）
   document.body.className =
     (settings.anim && !settings.reduced ? 'anim' : '') +
     (settings.ambience && !settings.reduced ? '' : ' no-ambience') +
-    (tideHigh ? ' tide-high' : '') +
+    (tideHigh ? ' tide-high' : '') + (lateGame ? ' late-game' : '') +
     (settings.fxLevel === 'off' || settings.reduced || !settings.anim ? ' fx-off' : settings.fxLevel === 'low' ? ' fx-low' : ' fx-high');
   syncArtVideos();
 }
@@ -230,6 +231,8 @@ function applySettingsUI(): void {
   setChecked('set-reduced', settings.reduced);
   const fxSel = el('set-fx-level') as HTMLSelectElement | null;
   if (fxSel) fxSel.value = settings.fxLevel || 'high';
+  const cutinSel = el('set-cutin') as HTMLSelectElement | null;
+  if (cutinSel) cutinSel.value = settings.cutin || 'full';
   const setRange = (id: string, v: number): void => {
     const input = el(id) as HTMLInputElement | null;
     if (input) input.value = String(v);
