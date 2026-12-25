@@ -356,6 +356,21 @@ export function createApp(options: AppOptions = {}) {
     if (game.seaborn_user === userId) return 'seaborn';
     return null;
   }
+  /** Public nameplate for lobby / match bar / settlement. Deliberately no
+   *  user id: display name, Elo, guest/bound state, ready and presence are
+   *  all the presentation layer needs. */
+  function playerView(userId: string | null, side: Side, ready = false, roomCode: string | null = null) {
+    if (!userId) return null;
+    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as UserRow | undefined;
+    if (!user) return null;
+    return {
+      displayName: user.display_name, rating: user.rating ?? 1200,
+      isGuest: user.is_guest === 1, bound: !!user.google_sub,
+      side, ready,
+      present: !!roomCode && [...clients].some(
+        (c) => c.userId === userId && c.roomCode === roomCode && !c.spectating),
+    };
+  }
   function gameView(game: GameRow, viewerId: string) {
     const compatible = rulesCompatible(game);
     const raw = compatible ? gameState(game) : safeGameState(game);
@@ -368,8 +383,13 @@ export function createApp(options: AppOptions = {}) {
         ? { ...raw, phase: 'over' as const, winner: (game.winner_side as Side | null), endReason: game.end_reason }
         : raw)
       : null;
+    const room = game.mode === 'online' ? roomOfGame(game.id) : null;
     return {
       id: game.id, mode: game.mode, difficulty: game.difficulty,
+      players: {
+        tribunal: playerView(game.tribunal_user, 'tribunal', room?.host_ready === 1, room?.code ?? null),
+        seaborn: playerView(game.seaborn_user, 'seaborn', room?.guest_ready === 1, room?.code ?? null),
+      },
       rulesVersion: game.rules_version, compatible, readOnly: !compatible,
       status: game.status, seq: game.seq,
       yourSide: sideOfUser(game, viewerId),
@@ -792,6 +812,13 @@ export function createApp(options: AppOptions = {}) {
       hostReady: room.host_ready === 1, guestReady: room.guest_ready === 1,
       hasGuest: !!room.guest_user, expiresAt: room.expires_at,
       presence: { host: present(room.host_user), guest: present(room.guest_user) },
+      players: {
+        host: playerView(room.host_user, 'tribunal', room.host_ready === 1, room.code),
+        guest: playerView(room.guest_user, 'seaborn', room.guest_ready === 1, room.code),
+      },
+      spectatorCount: new Set([...clients]
+        .filter((c) => c.roomCode === room.code && c.spectating)
+        .map((c) => c.userId)).size,
     };
   }
   function sendTo(client: Client, payload: unknown): void {
@@ -2111,6 +2138,7 @@ export function createApp(options: AppOptions = {}) {
           game: game ? gameView(game, client.userId) : null,
           chat: roomChats.get(room.code)?.entries || [],
         });
+        broadcastRoom(room); // spectator count / presence for everyone else
         return;
       }
       if (msg.type === 'leaveRoom') {

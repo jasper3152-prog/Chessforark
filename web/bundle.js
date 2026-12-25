@@ -1554,6 +1554,13 @@ let mode       = 'offline';
 let mySide       = 'tribunal';
 let state            = createGame('normal');
 let selected                = null;
+let commandPieceId                = null;
+let commandCollapsed = false;
+let previewSkill                     = null;
+let previewCard                    = null;
+let commandRenderKey = '';
+let casting = false;
+let resignArmed = false;
 let message = '選一顆審判庭棋子移動。踏入海水會受困一回合。';
 let token                = null;
 let gameId                = null;
@@ -1570,7 +1577,7 @@ let settings = {
   hints: true, lines: true, anim: true,
   voice: false, subtitle: true, voiceVol: 80, sfxVol: 70,
   music: false, musicVol: 50, view25: true, ambience: true, reduced: false,
-  theme: 'terminal', userViewChoice: false,
+  theme: 'terminal', userViewChoice: false, fxLevel: 'high', fxUserChoice: false,
 };
 let winnerSide              = null; // server winner (resign may not set state.winner)
 let endReasonText                = null;
@@ -1588,13 +1595,30 @@ let gameFinished = false;
 let focusPos = { x: 4, y: 6 }; // roving tabindex anchor on the board
 let cellEls                           = [];
 let pendingFocus = false; // restore board focus after a click/keyboard-driven re-render
-let lastFx                                                = null;
+let lastFx                                                                             = null;
 let fxFresh = false; // fx ring/pop plays once, not on every re-render
 let lastTo                                  = null;
 let bannerKey = '';
 let backendReady = false;
 let socketOpen = false;
 let socketClosed = false;
+                        
+                                                                      
+                                                        
+ 
+let onlineRoom      = null;
+let onlinePlayers                                    = { tribunal: null, seaborn: null };
+let spectatorCount = 0;
+let matchmakingState                                   = 'idle';
+let turnDeadlineAt                = null;
+let turnPausedRemainingMs                = null;
+let reconnectAttempt = 0;
+let reconnectDeadline = 0;
+let reconnectTimer          = null;
+let socketIntentionalClose = false;
+let onlineLobbyKey = '';
+let onlineMatchbarKey = '';
+let settlementRenderKey = '';
 let soundOn = false; // WebAudio effects are opt-in, default off
 let audioCtx      = null;
 let replayData                                                                                          = null;
@@ -1620,9 +1644,204 @@ const resourceLabel = (side      )         => (side === 'tribunal' ? '燈火' : 
 function displayLabel(label        )         {
   return label.replace(/\b([0-7]),([0-7])\b/g, (_m, x, y) => coordName(Number(x), Number(y)));
 }
-function setFx(x        , y        , kind        )       {
-  lastFx = { x, y, kind };
+function setFx(x        , y        , kind        , side = 'tribunal', skill = '')       {
+  lastFx = { x, y, kind, side, skill };
   fxFresh = true;
+}
+
+
+// ---------- faction FX system: canvas particles + CSS signatures ----------
+// Tribunal language: warm gold lantern light, white dust, straight sword
+// lines, bell ripples. Seaborn language: deep-sea water, bubbles, tentacle
+// afterimages, bioluminescent motes, vortex currents. Cyan stays selection,
+// orange stays enemy hints (rationed colors are not reused as faction paint).
+                      
+                                                                              
+                                                                                    
+                                               
+ 
+let fxParticles               = [];
+let fxRaf = 0;
+let fxLastFrame = 0;
+let fxDpr = 1;
+// Quality-first caps (Doctor lifted the size restraint): high is deliberately
+// lush, while frame-rate protection + low/off + reduced-motion still protect
+// phones. Particles are layered in waves rather than one uniform burst.
+const FX_CAP = { off: 0, low: 180, high: 560 }                          ;
+function fxLevel()         {
+  if (!settings.anim || settings.reduced) return 'off';
+  return settings.fxLevel || 'high';
+}
+function fxPalette(side        , kind        )           {
+  if (kind === 'shieldbreak' || kind === 'corehit') return ['#EAFBFC', '#AEE6F2', '#F5F5F2', '#FF7A1A'];
+  if (side === 'seaborn') return ['#7FD4F2', '#9FD8DE', '#2E7F8F', '#BFF3F5', '#57B7C4'];
+  return ['#F2C14E', '#FFE9A8', '#FFF6D8', '#F5F5F2', '#D9A83E'];
+}
+function fxShapeFor(side        , kind        , skill        )         {
+  if (kind === 'capture' || kind === 'shieldbreak' || kind === 'corehit') return 'shard';
+  if (kind === 'trapped' || skill === 'queen' && side === 'seaborn') return 'bubble';
+  if (skill === 'knight' || skill === 'queen' && side === 'tribunal') return 'spark';
+  if (side === 'seaborn') return kind === 'move' ? 'bubble' : 'mote';
+  return kind === 'move' ? 'dust' : 'spark';
+}
+function spawnBoardFx(kind        , side        , skill        , cellX        , cellY        )       {
+  const level = fxLevel();
+  if (level === 'off') return;
+  const canvas = el('fx-canvas')                            ;
+  const board = el('board');
+  if (!canvas || !board || typeof canvas.getContext !== 'function') return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const wrap = el('board-wrap');
+  const w = (wrap               )?.clientWidth || 640;
+  const h = (wrap               )?.clientHeight || 640;
+  // Crisp on retina / large displays; cap DPR at 2 for phone frame budget.
+  fxDpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+  const pixelW = Math.round(w * fxDpr);
+  const pixelH = Math.round(h * fxDpr);
+  if (canvas.width !== pixelW || canvas.height !== pixelH) {
+    canvas.width = pixelW;
+    canvas.height = pixelH;
+    canvas.style.width = w + 'px';
+    canvas.style.height = h + 'px';
+  }
+  const bw = (board               ).clientWidth || w - 28;
+  const bx = (board               ).offsetLeft || 14;
+  const by = (board               ).offsetTop || 14;
+  const dispX = flipped ? 7 - cellX : cellX;
+  const dispY = flipped ? 7 - cellY : cellY;
+  const cx = bx + (dispX + 0.5) * bw / 8;
+  const cy = by + (dispY + 0.5) * bw / 8 * (settings.view25 ? 0.86 : 1);
+  const base = kind === 'capture' || kind === 'shieldbreak' || kind === 'corehit' ? 86
+    : kind === 'skill' || kind === 'card' || kind === 'promotion' ? 78
+    : kind === 'tide' || kind === 'trapped' ? 58 : 34;
+  const count = Math.round(base * (level === 'low' ? 0.42 : 1));
+  const colors = fxPalette(side, kind);
+  const primaryShape = fxShapeFor(side, kind, skill);
+  const secondaryShape = side === 'seaborn' ? 'foam' : 'ember';
+  const tertiaryShape = side === 'seaborn' ? 'bubble' : 'dust';
+  const pushParticle = (shape        , delay        , scale        )       => {
+    const ang = Math.random() * Math.PI * 2;
+    const speed = (0.35 + Math.random() * (kind === 'move' ? 1.25 : 3.1)) * scale;
+    fxParticles.push({
+      x: cx + (Math.random() - 0.5) * bw / 9,
+      y: cy + (Math.random() - 0.5) * bw / 11,
+      vx: Math.cos(ang) * speed * (shape === 'spark' ? 1.45 : shape === 'trail' ? 1.2 : 1),
+      vy: Math.sin(ang) * speed * 0.72 -
+        (shape === 'bubble' || shape === 'foam' ? 1.35 : side === 'seaborn' ? 0.8 : 0.62),
+      life: 0, maxLife: 42 + Math.random() * 42,
+      size: (1.2 + Math.random() * 3.6) * (shape === 'ring' ? 2.2 : 1),
+      color: colors[Math.floor(Math.random() * colors.length)],
+      shape, rot: Math.random() * 6.28, vr: (Math.random() - 0.5) * 0.34,
+      grav: shape === 'shard' ? 0.095 : shape === 'bubble' || shape === 'foam' ? -0.038 : 0.012,
+      delay, sway: 0.4 + Math.random() * 1.4, stretch: 0.8 + Math.random() * 1.8,
+    });
+  };
+  // Three waves: anticipation motes, impact burst, dissipation tail.
+  for (let i = 0; i < count; i++) {
+    const wave = i / Math.max(1, count);
+    if (wave < 0.18) pushParticle(tertiaryShape, 0, 0.55);
+    else if (wave < 0.72) pushParticle(primaryShape, 2 + Math.random() * 4, 1);
+    else pushParticle(i % 3 === 0 ? 'trail' : secondaryShape, 7 + Math.random() * 10, 0.78);
+  }
+  // Expanding faction rings: lantern halo / bell ripple vs water ring.
+  const rings = level === 'low' ? 1 : 3;
+  for (let i = 0; i < rings; i++) pushParticle('ring', i * 6, 0.18 + i * 0.08);
+  if (kind === 'capture' || kind === 'corehit' || kind === 'shieldbreak') {
+    document.body.classList.add('fx-hitstop');
+    window.setTimeout(() => document.body.classList.remove('fx-hitstop'), level === 'low' ? 45 : 75);
+  }
+  const cap = FX_CAP[level] || 90;
+  if (fxParticles.length > cap) fxParticles.splice(0, fxParticles.length - cap);
+  startFxLoop(canvas, ctx);
+}
+function startFxLoop(canvas                   , ctx                          )       {
+  if (fxRaf || typeof window.requestAnimationFrame !== 'function') return;
+  const frame = (now        )       => {
+    fxRaf = 0;
+    if (document.hidden || fxLevel() === 'off') { fxParticles = []; ctx.clearRect(0, 0, canvas.width, canvas.height); return; }
+    // Frame-rate protection: skip particle updates on slow frames.
+    const dt = fxLastFrame ? now - fxLastFrame : 16;
+    fxLastFrame = now;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.setTransform(fxDpr, 0, 0, fxDpr, 0, 0);
+    if (dt < 50) {
+      fxParticles = fxParticles.filter((p) => {
+        if (p.delay > 0) { p.delay--; return true; }
+        return ++p.life < p.maxLife;
+      });
+      for (const p of fxParticles) {
+        if (p.delay > 0) continue;
+        // Physics: drag (ease-out travel), gravity/buoyancy, bubble wobble.
+        const drag = p.shape === 'bubble' || p.shape === 'foam' ? 0.985 : p.shape === 'shard' ? 0.992 : 0.94;
+        p.vx *= drag; p.vy = p.vy * drag + p.grav;
+        p.x += p.vx + ((p.shape === 'bubble' || p.shape === 'foam')
+          ? Math.sin(p.life * 0.35 + p.rot) * 0.45 * p.sway : 0);
+        p.y += p.vy; p.rot += p.vr;
+        // Three beats: fast attack, brief hold, long dissipation.
+        const t = p.life / p.maxLife;
+        const alpha = t < 0.12 ? t / 0.12 : t < 0.34 ? 1 : Math.max(0, 1 - (t - 0.34) / 0.66);
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.translate(p.x, p.y);
+        const shrink = t < 0.34 ? 1 : 1 - (t - 0.34) * 0.55;
+        ctx.scale(shrink, shrink);
+        ctx.rotate(p.rot);
+        ctx.fillStyle = p.color;
+        ctx.strokeStyle = p.color;
+        if (p.shape === 'shard') {
+          ctx.beginPath(); ctx.moveTo(0, -p.size * 1.8); ctx.lineTo(p.size, p.size); ctx.lineTo(-p.size, p.size * 0.6); ctx.closePath(); ctx.fill();
+        } else if (p.shape === 'bubble') {
+          ctx.lineWidth = 1.4; ctx.beginPath(); ctx.arc(0, 0, p.size * 1.5, 0, 6.29); ctx.stroke();
+          ctx.beginPath(); ctx.arc(-p.size * 0.5, -p.size * 0.5, p.size * 0.35, 0, 6.29); ctx.fill();
+        } else if (p.shape === 'spark' || p.shape === 'trail') {
+          ctx.lineWidth = p.shape === 'trail' ? 1.2 : 1.8;
+          ctx.beginPath();
+          ctx.moveTo(-p.size * 2.4 * p.stretch, 0);
+          ctx.lineTo(p.size * 2.4 * p.stretch, 0);
+          ctx.stroke();
+        } else if (p.shape === 'ring') {
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.ellipse(0, 0, p.size * (2 + t * 9), p.size * (0.8 + t * 3.4), 0, 0, 6.29);
+          ctx.stroke();
+        } else if (p.shape === 'foam') {
+          ctx.beginPath(); ctx.arc(0, 0, p.size * 1.15, 0, 6.29); ctx.fill();
+          ctx.beginPath(); ctx.arc(p.size * 1.1, p.size * 0.35, p.size * 0.72, 0, 6.29); ctx.fill();
+        } else if (p.shape === 'ember') {
+          ctx.beginPath(); ctx.arc(0, 0, p.size * 0.82, 0, 6.29); ctx.fill();
+          ctx.globalAlpha = alpha * 0.42;
+          ctx.beginPath(); ctx.arc(0, 0, p.size * 1.9, 0, 6.29); ctx.fill();
+        } else {
+          ctx.beginPath(); ctx.arc(0, 0, p.size, 0, 6.29); ctx.fill();
+        }
+        ctx.restore();
+      }
+    }
+    if (fxParticles.length) fxRaf = window.requestAnimationFrame(frame);
+    else ctx.clearRect(0, 0, canvas.width, canvas.height);
+  };
+  fxRaf = window.requestAnimationFrame(frame);
+}
+let screenFxKey = '';
+let lastTurnRendered = '';
+function screenFx(kind        )       {
+  const host = el('fx-screen');
+  if (!host || fxLevel() === 'off') return;
+  const key = kind + '|' + state.round + '|' + seq;
+  if (key === screenFxKey) return;
+  screenFxKey = key;
+  host.className = 'show fx-screen-' + kind;
+  window.setTimeout(() => { host.className = ''; }, kind === 'tide-surge' ? 2400 : 2600);
+  if (kind === 'corehit' || kind === 'shieldbreak') {
+    const wrap = el('board-wrap');
+    if (wrap) {
+      wrap.classList.remove('fx-shake');
+      void (wrap               ).offsetWidth;
+      wrap.classList.add('fx-shake');
+      window.setTimeout(() => wrap.classList.remove('fx-shake'), 520);
+    }
+  }
 }
 
                                                                                                                           
@@ -1671,14 +1890,310 @@ function renderConn()       {
   let cls = 'offline';
   let text = '離線單人';
   if (mode === 'online') {
-    if (socketOpen) { cls = 'online'; text = '連線房間 ' + (roomCode || ''); }
-    else if (socketClosed) { cls = 'down'; text = '連線中斷'; }
-    else { cls = 'waiting'; text = '連線中…'; }
+    if (socketOpen) {
+      cls = 'online';
+      text = (spectating ? '觀戰 ' : '連線房間 ') + (roomCode || '') +
+        (spectatorCount ? ' · 觀戰 ' + spectatorCount : '');
+    } else if (socketClosed) {
+      cls = 'down';
+      text = reconnectDeadline && Date.now() < reconnectDeadline
+        ? '連線中斷 · 自動重連中' : '連線中斷';
+    } else { cls = 'waiting'; text = reconnectAttempt ? '重新連線中…' : '連線中…'; }
   } else if (mode === 'cloud') { cls = 'cloud'; text = '雲端存檔'; }
   else if (backendReady) { cls = 'cloud'; text = '後台已連線 · 離線單人'; }
   dot.className = 'conn-dot ' + cls;
   label.textContent = text;
 }
+
+// ---------- online presentation: lobby, nameplates, reconnect ----------
+// Presentation principles learned from public fan-remake descriptions:
+// room state first, persistent player nameplates, explicit presence and
+// reconnect state, and a two-sided settlement report. Layout/art are ours.
+function adoptRoom(room     )       {
+  if (!room) return;
+  onlineRoom = room;
+  if (room.code) roomCode = room.code;
+  spectatorCount = Number(room.spectatorCount || 0);
+  if (room.players) {
+    onlinePlayers = {
+      tribunal: room.players.host || onlinePlayers.tribunal,
+      seaborn: room.players.guest || null,
+    };
+  }
+  if (room.status === 'playing') matchmakingState = 'matched';
+  renderConn();
+}
+function playerForSide(side      )                      {
+  const player = onlinePlayers[side];
+  if (player) return player;
+  if (mode === 'online' && side === mySide && !spectating) {
+    return { displayName: doctorName, side, present: socketOpen, ready: false };
+  }
+  return null;
+}
+function onlineChip(text        , cls = '')              {
+  const chip = document.createElement('span');
+  chip.className = 'online-chip' + (cls ? ' ' + cls : '');
+  chip.textContent = text;
+  return chip;
+}
+function onlinePlayerCard(side      , context                                  )              {
+  const player = playerForSide(side) ||
+    (context === 'lobby' && side === 'tribunal'
+      ? { displayName: doctorName, side, present: backendReady, ready: false }
+      : null);
+  const waiting = !player;
+  const card = document.createElement('div');
+  card.className = (context === 'match' ? 'match-player ' : context === 'settlement' ? 'settlement-player ' : 'online-player ') +
+    side + (waiting ? ' waiting' : '') +
+    (context === 'match' && mode === 'online' && !isOver() && state.turn === side ? ' turn' : '') +
+    (context === 'settlement' && effectiveWinner() === side ? ' winner' : '') +
+    (context === 'settlement' && effectiveWinner() && effectiveWinner() !== side ? ' loser' : '');
+  if (context !== 'match') {
+    const sideEl = document.createElement('div');
+    sideEl.className = 'p-side';
+    sideEl.textContent = side === 'tribunal' ? 'TRIBUNAL // 審判庭' : 'SEABORN // 海嗣';
+    card.appendChild(sideEl);
+  }
+  card.appendChild(side === 'tribunal' && context === 'settlement' && effectiveWinner() === 'tribunal'
+    ? ireneVideo('settlement-video', 'win')
+    : artFigure(side, 'queen', 'brave', 'art-figure online-figure'));
+  const info = document.createElement('div');
+  info.className = 'p-info';
+  const name = document.createElement('div');
+  name.className = 'p-name';
+  name.textContent = player?.displayName ||
+    (context === 'lobby' || mode === 'online' ? '等待對手加入' : side === 'tribunal' ? doctorName : '海嗣 AI');
+  info.appendChild(name);
+  const meta = document.createElement('div');
+  meta.className = 'p-meta';
+  const rating = typeof player?.rating === 'number' ? 'Elo ' + player.rating : 'Elo --';
+  const account = player ? (player.bound ? '已綁定帳號' : player.isGuest ? '訪客帳號' : '帳號') : '尚未入座';
+  meta.textContent = context === 'match'
+    ? sideLabel(side) + '｜' + rating
+    : sideLabel(side) + '｜' + rating + '｜' + account;
+  info.appendChild(meta);
+  if (context === 'settlement') {
+    const result = document.createElement('div');
+    result.className = 'settlement-result';
+    result.textContent = !effectiveWinner() ? 'DRAW' : effectiveWinner() === side ? 'VICTORY' : 'DEFEAT';
+    info.appendChild(result);
+    const counts = terrainCounts(state);
+    const alive = state.pieces.filter((q) => q.side === side && q.alive).length;
+    const core = state.pieces.find((q) => q.side === side && q.type === 'king');
+    const stats = document.createElement('div');
+    stats.className = 'p-stats';
+    stats.textContent = '存活棋子 ' + alive + '/16｜領地 ' +
+      (side === 'tribunal' ? counts.light : counts.sea) + ' 格｜' +
+      (side === 'tribunal' ? '燈火 ' : '潮力 ') + state.resources[side] +
+      '｜核心 ' + (core?.alive ? (core.shield ? '護盾完整' : '護盾已破') : '已擊破');
+    info.appendChild(stats);
+  } else {
+    const chips = document.createElement('div');
+    chips.className = 'online-chips';
+    if (waiting) chips.appendChild(onlineChip('等待入座', 'warn'));
+    else {
+      const present = side === mySide && !spectating ? socketOpen : player?.present;
+      chips.appendChild(onlineChip(present ? '在線' : '離線／重連中', present ? 'ok' : 'down'));
+      if (onlineRoom?.status === 'waiting') {
+        chips.appendChild(onlineChip(player?.ready ? '已準備' : '未準備', player?.ready ? 'ok' : 'warn'));
+      } else if (mode === 'online' && !isOver()) {
+        chips.appendChild(onlineChip(state.turn === side ? '行動中' : '等待行動', state.turn === side ? 'turn' : ''));
+      }
+      if (side === mySide && !spectating) chips.appendChild(onlineChip('你'));
+      if (spectating) chips.appendChild(onlineChip('觀戰視角'));
+    }
+    info.appendChild(chips);
+  }
+  card.appendChild(info);
+  return card;
+}
+function onlineVsMark(codeText        )              {
+  const vs = document.createElement('div');
+  vs.className = 'online-vs';
+  const mark = document.createElement('div');
+  mark.className = 'vs-mark';
+  const markText = document.createElement('span');
+  markText.textContent = 'VS';
+  mark.appendChild(markText);
+  vs.appendChild(mark);
+  const code = document.createElement('div');
+  code.className = 'vs-code';
+  code.textContent = codeText;
+  vs.appendChild(code);
+  return vs;
+}
+function renderOnlineStatus()       {
+  const host = el('online-status');
+  const copyBtn = el('room-copy')                            ;
+  const reconnectBtn = el('room-reconnect')                            ;
+  if (copyBtn) copyBtn.hidden = !(mode === 'online' && roomCode);
+  if (reconnectBtn) reconnectBtn.hidden = !(mode === 'online' && roomCode && !socketOpen);
+  if (!host) return;
+  let text = '';
+  let cls = '';
+  if (matchmakingState === 'searching') {
+    text = '快速配對中：依 Elo 接近程度尋找對手；配對成功會自動進入房間。';
+  } else if (mode === 'online' && !socketOpen && reconnectDeadline) {
+    const remain = Math.max(0, Math.ceil((reconnectDeadline - Date.now()) / 1000));
+    if (remain > 0) {
+      text = '連線中斷：正在自動重連（第 ' + Math.max(1, reconnectAttempt) +
+        ' 次），寬限剩餘約 ' + remain + ' 秒；步時已暫停，回到原局不會重開。';
+      cls = 'warn';
+    } else {
+      text = '重連寬限已結束：若對局已結算，請看結算與戰績；也可開新房間再戰。';
+      cls = 'down';
+    }
+  } else if (mode === 'online' && onlineRoom?.status === 'waiting') {
+    text = onlinePlayers.seaborn
+      ? '雙方已入座：兩邊都按「準備」後開局。房主執審判庭，客人執海嗣。'
+      : '房間已建立：把房間碼給對手加入；等待期間可先按「準備」。';
+  } else if (mode === 'online' && spectating) {
+    text = '觀戰中（唯讀）：可看雙方名牌、步時與聊天，不能走子或發言。';
+  } else if (mode === 'online' && onlineRoom?.status === 'playing') {
+    const oppSide       = mySide === 'tribunal' ? 'seaborn' : 'tribunal';
+    const opp = playerForSide(oppSide);
+    text = '對局進行中：對手 ' + (opp?.displayName || '未知') +
+      (opp?.present ? ' 在線。' : ' 目前離線，等待其在 120 秒寬限內重連。') +
+      (spectatorCount ? ' 觀戰 ' + spectatorCount + ' 人。' : '');
+    if (opp && !opp.present) cls = 'warn';
+  }
+  host.className = text ? 'show' + (cls ? ' ' + cls : '') : '';
+  host.textContent = text;
+}
+function renderOnlineLobby()       {
+  const host = el('online-lobby');
+  renderOnlineStatus();
+  if (!host) return;
+  const key = JSON.stringify([
+    mode, roomCode, onlineRoom?.status, onlinePlayers, spectatorCount,
+    spectating, matchmakingState, backendReady, mySide, socketOpen, doctorName,
+  ]);
+  if (key === onlineLobbyKey && host.children.length) return;
+  onlineLobbyKey = key;
+  host.innerHTML = '';
+  if (onlineRoom?.status === 'playing' && mode === 'online') {
+    const summary = document.createElement('div');
+    summary.className = 'online-step active';
+    const oppSide       = mySide === 'tribunal' ? 'seaborn' : 'tribunal';
+    summary.textContent = '房間 ' + (roomCode || '') + ' 對局中｜你執' + sideLabel(mySide) +
+      '｜對手 ' + (playerForSide(oppSide)?.displayName || '未知') +
+      '｜觀戰 ' + spectatorCount + ' 人';
+    host.appendChild(summary);
+    return;
+  }
+  const versus = document.createElement('div');
+  versus.className = 'online-versus depth-scene';
+  versus.appendChild(onlinePlayerCard('tribunal', 'lobby'));
+  versus.appendChild(onlineVsMark(roomCode ? 'ROOM ' + roomCode : matchmakingState === 'searching' ? 'MATCHING' : 'LOBBY'));
+  versus.appendChild(onlinePlayerCard('seaborn', 'lobby'));
+  host.appendChild(versus);
+  const steps = document.createElement('div');
+  steps.className = 'online-steps';
+  const stepDefs                              = [
+    ['01 入座', '開房間、輸入房間碼加入，或快速配對。', !onlineRoom],
+    ['02 準備', '雙方立繪對峙、確認 Elo 與在線狀態後按準備。', onlineRoom?.status === 'waiting'],
+    ['03 對局', '每步 90 秒；斷線暫停步時，120 秒內自動重連回原局。', false],
+  ];
+  for (const [title, desc, active] of stepDefs) {
+    const step = document.createElement('div');
+    step.className = 'online-step' + (active ? ' active' : '');
+    const b = document.createElement('b');
+    b.textContent = title + ' ';
+    step.appendChild(b);
+    const descEl = document.createElement('span');
+    descEl.textContent = desc;
+    step.appendChild(descEl);
+    steps.appendChild(step);
+  }
+  host.appendChild(steps);
+}
+function onlineClockText()                                                    {
+  if (isOver()) return { value: '--', label: '已結算', paused: false };
+  if (turnPausedRemainingMs !== null) {
+    return { value: String(Math.ceil(turnPausedRemainingMs / 1000)), label: '步時暫停', paused: true };
+  }
+  if (turnDeadlineAt) {
+    return { value: String(Math.max(0, Math.ceil((turnDeadlineAt - Date.now()) / 1000))), label: '本步剩餘', paused: false };
+  }
+  return { value: '90', label: '每步秒數', paused: false };
+}
+function updateOnlineClock()       {
+  const val = el('online-clock-value');
+  const label = el('online-clock-label');
+  const box = el('online-clock');
+  if (!val || !label || !box) return;
+  const clock = onlineClockText();
+  val.textContent = clock.value;
+  label.textContent = clock.label;
+  box.className = 'match-clock' + (clock.paused ? ' paused' : '');
+}
+function renderOnlineMatchbar()       {
+  const host = el('online-matchbar');
+  if (!host) return;
+  const show = mode === 'online' && !!onlineRoom;
+  host.className = show ? 'show' : '';
+  if (!show) { host.innerHTML = ''; onlineMatchbarKey = ''; return; }
+  const key = JSON.stringify([
+    roomCode, onlineRoom?.status, onlinePlayers, spectatorCount, spectating,
+    mySide, socketOpen, state.turn, state.phase, isOver(), turnPausedRemainingMs !== null,
+  ]);
+  if (key !== onlineMatchbarKey || !host.children.length) {
+    onlineMatchbarKey = key;
+    host.innerHTML = '';
+    const bar = document.createElement('div');
+    bar.className = 'matchbar';
+    bar.appendChild(onlinePlayerCard('tribunal', 'match'));
+    const clock = document.createElement('div');
+    clock.id = 'online-clock';
+    clock.className = 'match-clock';
+    const val = document.createElement('div');
+    val.id = 'online-clock-value';
+    val.className = 'clock-val num';
+    const label = document.createElement('div');
+    label.id = 'online-clock-label';
+    label.className = 'clock-label';
+    clock.appendChild(val);
+    clock.appendChild(label);
+    bar.appendChild(clock);
+    bar.appendChild(onlinePlayerCard('seaborn', 'match'));
+    host.appendChild(bar);
+  }
+  updateOnlineClock();
+}
+function cancelReconnect()       {
+  if (reconnectTimer) { clearTimeout(reconnectTimer         ); reconnectTimer = null; }
+  reconnectAttempt = 0;
+  reconnectDeadline = 0;
+}
+function scheduleReconnect()       {
+  if (mode !== 'online' || !roomCode || reconnectTimer) return;
+  if (!reconnectDeadline) reconnectDeadline = Date.now() + 120_000;
+  if (Date.now() >= reconnectDeadline) { renderOnlineStatus(); renderConn(); return; }
+  reconnectAttempt++;
+  const delay = Math.min(15_000, 1000 * Math.pow(2, Math.min(4, reconnectAttempt - 1)));
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    if (mode === 'online' && roomCode && !socketOpen) connectSocket();
+    render();
+  }, delay);
+  renderOnlineStatus();
+  renderConn();
+}
+function reconnectNow()       {
+  if (mode !== 'online' || !roomCode) return;
+  if (reconnectTimer) { clearTimeout(reconnectTimer         ); reconnectTimer = null; }
+  if (!reconnectDeadline) reconnectDeadline = Date.now() + 120_000;
+  if (socket && socket.readyState !== WebSocket.OPEN) {
+    socketIntentionalClose = true;
+    try { socket.close(); } catch { /* reconnect below */ }
+    socket = null;
+  }
+  socketClosed = false;
+  connectSocket();
+  render();
+}
+
 
 const boardEl = document.getElementById('board')               ;
 const statusEl = document.getElementById('status')               ;
@@ -1713,6 +2228,18 @@ function render()       {
     (threat && state.turn !== mySide ? '｜警告：' + describeMove(threat) : '');
   const moves = myTurn() && state.phase === 'move' && !spectating ? legalMoves(state) : [];
   const targets = selected ? moves.filter((m) => m.pieceId === selected) : [];
+  const previewCells = new Set        ();
+  let previewFocusCell = '';
+  const addPreview = (targetPieceId               , tx               , ty               )       => {
+    if (tx !== null && ty !== null) { previewCells.add(tx + ',' + ty); previewFocusCell = tx + ',' + ty; return; }
+    const tp = targetPieceId ? getPiece(state, targetPieceId) : null;
+    if (tp) { previewCells.add(tp.x + ',' + tp.y); previewFocusCell = tp.x + ',' + tp.y; }
+  };
+  if (previewSkill && myTurn() && state.phase === 'skill') {
+    for (const a of legalSkills(state).filter((k) => k.pieceId === previewSkill .pieceId)) addPreview(a.targetPieceId, a.targetX, a.targetY);
+    addPreview(previewSkill.targetPieceId, previewSkill.targetX, previewSkill.targetY);
+  }
+  if (previewCard && myTurn() && state.phase === 'skill') addPreview(previewCard.targetPieceId, previewCard.targetX, previewCard.targetY);
   boardEl.className = (settings.view25 && !settings.reduced ? 'view-25' : 'view-2d') +
     (settings.anim && !settings.reduced ? ' anim' : '') +
     (isOver() && effectiveWinner() ? (effectiveWinner() === mySide ? ' over-win' : ' over-lose') : '');
@@ -1735,6 +2262,16 @@ function render()       {
     }
   }
   renderConn();
+  if (lastTurnRendered && lastTurnRendered !== state.turn + '|' + state.round && fxLevel() !== 'off') {
+    const wrap = el('board-wrap');
+    if (wrap) {
+      wrap.classList.remove('turn-scan');
+      void (wrap               ).offsetWidth;
+      wrap.classList.add('turn-scan');
+      window.setTimeout(() => wrap.classList.remove('turn-scan'), 650);
+    }
+  }
+  lastTurnRendered = state.turn + '|' + state.round;
   boardEl.innerHTML = '';
   cellEls = Array.from({ length: 8 }, () => Array(8).fill(null));
   const showFx = fxFresh;
@@ -1765,17 +2302,27 @@ function render()       {
       if (isTide) cell.classList.add('tide-warn');
       if (isThreat) cell.classList.add('threat');
       if (piece && piece.id === selected) cell.classList.add('selected');
+      if (piece && piece.id === commandPieceId) cell.classList.add('command-focus');
+      if (previewCells.has(x + ',' + y)) cell.classList.add('skill-preview-range');
+      if (previewFocusCell === x + ',' + y) cell.classList.add('skill-preview-target');
       if (lastTo && lastTo.x === x && lastTo.y === y) cell.classList.add('last-to');
       if (showFx && lastFx && lastFx.x === x && lastFx.y === y) {
         cell.classList.add('fx-ring');
         cell.classList.add('fx-' + lastFx.kind);
+        cell.classList.add('fx-side-' + lastFx.side);
+        if (lastFx.skill) cell.classList.add('fx-skill-' + lastFx.side + '-' + lastFx.skill);
       }
-      if (terrain === 'sea' || terrain === 'light') {
-        const fx = document.createElement('span');
-        fx.className = terrain === 'sea' ? 'sea-fx' : 'light-fx';
-        fx.setAttribute('aria-hidden', 'true');
-        cell.appendChild(fx);
+      if (lastTo && lastTo.x === x && lastTo.y === y && lastFx) cell.classList.add('trail-' + lastFx.side);
+      const fx = document.createElement('span');
+      fx.className = 'terrain-fx ' + (terrain === 'sea' ? 'sea-fx' : terrain === 'light' ? 'light-fx' : 'stone-fx') +
+        ' fx-v' + ((x * 3 + y * 5) % 4) + (frontier && terrain !== 'normal' ? ' frontier-fx' : '');
+      fx.setAttribute('aria-hidden', 'true');
+      for (const layerCls of ['fx-a', 'fx-b']) {
+        const layer = document.createElement('i');
+        layer.className = layerCls;
+        fx.appendChild(layer);
       }
+      cell.appendChild(fx);
       if (cell.style) cell.style.zIndex = String(r + 1);
       // Coordinates only on the displayed left file / bottom rank.
       if (c === 0) cell.classList.add('coord-left');
@@ -1815,7 +2362,7 @@ function render()       {
         }
         const figWrap = document.createElement('span');
         figWrap.className = 'fig-wrap';
-        figWrap.appendChild(buildFigure(piece.side, piece.type));
+        figWrap.appendChild(buildFigure(piece.side, piece.type, piece.trait));
         span.appendChild(figWrap);
         const plate = document.createElement('span');
         plate.className = 'nameplate';
@@ -1858,9 +2405,12 @@ function render()       {
       boardEl.appendChild(cell);
     }
   }
+  if (showFx && lastFx) spawnBoardFx(lastFx.kind, lastFx.side, lastFx.skill, lastFx.x, lastFx.y);
   fxFresh = false;
   renderSkills();
   renderCards();
+  renderSelectedArt();
+  renderCommandPanel();
   const lineEl = el('line');
   if (lineEl) lineEl.textContent = lineText;
   const capEl = el('captured');
@@ -1875,6 +2425,8 @@ function render()       {
   const declineBtn = el('draw-decline')                            ;
   if (declineBtn) declineBtn.hidden = !(mode === 'online' && drawOfferBy && drawOfferBy !== myUserId);
   renderSettlement();
+  renderOnlineLobby();
+  renderOnlineMatchbar();
   renderSubtitle();
   logEl.textContent = message;
   if (pendingFocus) {
@@ -1914,6 +2466,186 @@ function emptyHint(parent             , text        )       {
   hint.className = 'empty-hint';
   hint.textContent = text;
   parent.appendChild(hint);
+}
+
+function skillIconSvg(side      , type        )         {
+  const c = side === 'tribunal' ? '#F2C14E' : '#7FD8C9';
+  const paths                         = {
+    pawn: '<path d="M24 6 L40 24 L24 42 L8 24 Z"/><circle cx="24" cy="24" r="5"/>',
+    knight: '<path d="M10 38 L34 10 M26 8 L38 10 L36 22 M12 30 L20 38"/>',
+    bishop: '<path d="M24 6 V42 M12 18 H36 M24 6 L34 18 M24 6 L14 18"/>',
+    rook: '<path d="M8 14 H40 M14 14 V38 M34 14 V38 M8 38 H40 M24 20 V32"/>',
+    queen: side === 'tribunal' ? '<path d="M8 40 L34 8 M28 6 L40 8 L38 20 M10 28 L18 36 M34 34 h6 v6 h-6 z"/>' : '<circle cx="16" cy="30" r="7"/><circle cx="30" cy="22" r="9"/><circle cx="24" cy="36" r="5"/>',
+    king: side === 'tribunal' ? '<circle cx="24" cy="24" r="13"/><circle cx="24" cy="24" r="6"/><path d="M24 4 V12 M24 36 V44 M4 24 H12 M36 24 H44"/>' : '<circle cx="24" cy="24" r="8"/><path d="M24 6 C34 14 34 34 24 42 C14 34 14 14 24 6 Z"/>',
+  };
+  return '<svg viewBox="0 0 48 48" aria-hidden="true" fill="none" stroke="' + c + '" stroke-width="2.4" stroke-linecap="square">' + (paths[type] || paths.pawn) + '</svg>';
+}
+
+function castWithCharge(kind                  , actorId               , event           , label        )       {
+  if (casting || pendingSubmit) return;
+  const actor = actorId ? getPiece(state, actorId) : null;
+  message = (kind === 'skill' ? '技能蓄力：' : '判令卡：') + label;
+  if (actor) { fxPieceId = actor.id; fxState = 'skill'; commandPieceId = actor.id; }
+  const doCast = ()       => {
+    casting = false;
+    previewSkill = null; previewCard = null; commandRenderKey = '';
+    submit(event);
+  };
+  if (settings.anim && !settings.reduced && fxLevel() !== 'off') {
+    casting = true;
+    document.body.classList.add('casting');
+    render();
+    window.setTimeout(() => { document.body.classList.remove('casting'); doCast(); }, 240);
+  } else doCast();
+}
+
+function renderCommandPanel()       {
+  const host = el('command-panel');
+  if (!host) return;
+  const piece = commandPieceId ? getPiece(state, commandPieceId) : null;
+  const show = !!piece && piece.alive && !isOver() && (myTurn() || spectating);
+  if (!show) {
+    if (commandRenderKey !== 'hidden') { host.innerHTML = ''; host.hidden = true; commandRenderKey = 'hidden'; }
+    return;
+  }
+  const def = SKILL_DEFS[piece.side][piece.type];
+  const actions = myTurn() && state.phase === 'skill' && piece.side === mySide
+    ? legalSkills(state).filter((a) => a.pieceId === piece.id) : [];
+  const key = [piece.id, piece.x, piece.y, piece.cooldown, state.phase, state.turn, state.resources[piece.side],
+    commandCollapsed, previewSkill ? previewSkill.pieceId + previewSkill.label : '', casting, spectating].join('|');
+  if (key === commandRenderKey && host.children.length) return;
+  commandRenderKey = key;
+  host.hidden = false;
+  host.innerHTML = '';
+  const panel = document.createElement('div');
+  panel.className = 'command-panel side-' + piece.side + (commandCollapsed ? ' collapsed' : '') + (casting ? ' charging' : '');
+  panel.setAttribute('role', 'group');
+  panel.setAttribute('aria-label', PIECE_NAMES[piece.side][piece.type] + '指揮面板');
+  const scan = document.createElement('span'); scan.className = 'command-scan'; scan.setAttribute('aria-hidden', 'true');
+  panel.appendChild(scan);
+  const art = document.createElement('div'); art.className = 'command-art depth-scene';
+  art.appendChild(artFigure(piece.side, piece.type, piece.trait, 'art-figure command-figure'));
+  const fileCode = document.createElement('span'); fileCode.className = 'command-file-code';
+  fileCode.textContent = 'FILE-' + piece.side.toUpperCase() + '-' + piece.type.toUpperCase() + ' // ' + coordName(piece.x, piece.y);
+  art.appendChild(fileCode);
+  panel.appendChild(art);
+  const main = document.createElement('div'); main.className = 'command-main';
+  const head = document.createElement('div'); head.className = 'command-head';
+  const title = document.createElement('span'); title.className = 'command-title';
+  title.textContent = PIECE_NAMES[piece.side][piece.type];
+  const en = document.createElement('span'); en.className = 'command-en';
+  en.textContent = (piece.side === 'tribunal' ? 'TRIBUNAL' : 'SEABORN') + ' // ' + piece.type.toUpperCase() + ' // ' + (state.phase === 'move' ? 'DEPLOY' : 'SKILL PHASE');
+  head.appendChild(title); head.appendChild(en);
+  const collapse = document.createElement('button'); collapse.className = 'command-collapse'; collapse.setAttribute('type', 'button');
+  collapse.textContent = commandCollapsed ? '展開' : '收合';
+  collapse.setAttribute('aria-label', commandCollapsed ? '展開指揮面板' : '收合指揮面板');
+  collapse.addEventListener('click', () => { commandCollapsed = !commandCollapsed; commandRenderKey = ''; render(); });
+  head.appendChild(collapse);
+  main.appendChild(head);
+  if (!commandCollapsed) {
+    const trait = document.createElement('div'); trait.className = 'command-trait';
+    trait.textContent = '特性｜' + TRAIT_NAMES[piece.trait] + (willBeTrapped(state, piece) ? '｜受困：本回合不能移動／技能' : '');
+    main.appendChild(trait);
+    const skillRow = document.createElement('div'); skillRow.className = 'command-skill';
+    const maxCd = Math.max(1, def.cooldown - (piece.trait === 'swift' ? 1 : 0));
+    const cdPct = piece.cooldown <= 0 ? 100 : Math.max(8, Math.round((1 - piece.cooldown / maxCd) * 100));
+    const icon = document.createElement('span'); icon.className = 'skill-icon-ring';
+    icon.innerHTML = skillIconSvg(piece.side, piece.type);
+    if (icon.style && typeof icon.style.setProperty === 'function') icon.style.setProperty('--cd-pct', cdPct + '%');
+    const cdText = document.createElement('i'); cdText.className = 'skill-cd-text';
+    cdText.textContent = piece.cooldown > 0 ? String(piece.cooldown) : 'READY';
+    icon.appendChild(cdText);
+    skillRow.appendChild(icon);
+    const skillInfo = document.createElement('div'); skillInfo.className = 'command-skill-info';
+    const skillName = document.createElement('span'); skillName.className = 'command-skill-name';
+    skillName.textContent = def.name;
+    const pips = document.createElement('span'); pips.className = 'cost-pips';
+    pips.setAttribute('aria-label', resourceLabel(piece.side) + '成本 ' + def.cost + '，現有 ' + state.resources[piece.side]);
+    for (let i = 0; i < def.cost; i++) {
+      const pip = document.createElement('i');
+      pip.className = 'cost-pip' + (i < state.resources[piece.side] ? ' lit' : '');
+      pips.appendChild(pip);
+    }
+    const costText = document.createElement('span'); costText.className = 'command-cost';
+    costText.textContent = resourceLabel(piece.side) + ' ' + def.cost + ' · 冷卻 ' + maxCd + (piece.cooldown > 0 ? '（剩 ' + piece.cooldown + '）' : ' · 就緒');
+    const desc = document.createElement('span'); desc.className = 'command-skill-desc';
+    desc.textContent = def.desc;
+    skillInfo.appendChild(skillName); skillInfo.appendChild(pips); skillInfo.appendChild(costText); skillInfo.appendChild(desc);
+    skillRow.appendChild(skillInfo);
+    main.appendChild(skillRow);
+    if (state.phase === 'skill' && piece.side === mySide && myTurn() && !spectating) {
+      const targets = document.createElement('div'); targets.className = 'command-targets';
+      if (!actions.length) {
+        const none = document.createElement('span'); none.className = 'command-none';
+        none.textContent = piece.cooldown > 0 ? '技能冷卻中，可選其他友軍或待機。'
+          : state.resources[piece.side] < def.cost ? resourceLabel(piece.side) + '不足，可待機結束回合。'
+          : '此棋子目前無合法技能目標，可選其他友軍或待機。';
+        targets.appendChild(none);
+      }
+      for (const action of actions) {
+        const btn = document.createElement('button'); btn.className = 'command-target' +
+          (previewSkill && previewSkill.label === action.label ? ' previewing' : '');
+        btn.setAttribute('type', 'button');
+        btn.textContent = (previewSkill && previewSkill.label === action.label ? '確認施放｜' : '預覽｜') + displayLabel(action.label);
+        btn.setAttribute('aria-label', btn.textContent);
+        const preview = ()       => {
+          if (!previewSkill || previewSkill.label !== action.label) {
+            previewSkill = action; previewCard = null; commandRenderKey = '';
+            message = '技能預覽：' + displayLabel(action.label) + '。高亮格為可影響範圍，再按一次確認施放。';
+            render();
+          }
+        };
+        btn.addEventListener('mouseenter', preview);
+        btn.addEventListener('focus', preview);
+        btn.addEventListener('click', () => {
+          if (!previewSkill || previewSkill.label !== action.label) { preview(); return; }
+          castWithCharge('skill', action.pieceId, {
+            kind: 'skill', pieceId: action.pieceId,
+            targetPieceId: action.targetPieceId || undefined,
+            targetX: action.targetX ?? undefined, targetY: action.targetY ?? undefined,
+          }, displayLabel(action.label));
+        });
+        targets.appendChild(btn);
+      }
+      main.appendChild(targets);
+    }
+    const ops = document.createElement('div'); ops.className = 'command-ops';
+    const mkOp = (enLabel        , zh        , fn            , disabled = false)       => {
+      const b = document.createElement('button'); b.className = 'command-op'; b.setAttribute('type', 'button');
+      b.disabled = disabled;
+      const e = document.createElement('span'); e.className = 'op-en'; e.textContent = enLabel;
+      const z = document.createElement('span'); z.className = 'op-zh'; z.textContent = zh;
+      b.appendChild(e); b.appendChild(z);
+      b.addEventListener('click', fn);
+      ops.appendChild(b);
+    };
+    mkOp('MOVE', state.phase === 'move' ? '移動' : '已移動', () => {
+      commandCollapsed = true; commandRenderKey = '';
+      message = '移動：點亮起的格子。指揮面板已收合，棋盤全開。';
+      render();
+    }, state.phase !== 'move' || piece.side !== mySide || spectating);
+    mkOp('SKILL', state.phase === 'skill' ? '技能預覽' : '移動後技能', () => {
+      message = state.phase === 'skill'
+        ? '技能：先預覽範圍高亮，再確認施放。任一友軍皆可，點其他友軍切換面板。'
+        : '技能在移動後開放：先移動任一棋子，再由任一友軍放一次「' + def.name + '」。';
+      render();
+    }, spectating);
+    mkOp('STANDBY', state.phase === 'skill' && piece.side === mySide ? '待機結束' : '待機／取消', () => {
+      previewSkill = null; previewCard = null; commandRenderKey = '';
+      if (state.phase === 'skill' && myTurn() && !spectating) {
+        message = '待機：不放技能，回合結束。';
+        commandPieceId = null;
+        submit({ kind: 'endTurn' });
+      } else {
+        selected = null; commandPieceId = null;
+        message = '待機：已取消選取。';
+        render();
+      }
+    }, spectating);
+    main.appendChild(ops);
+  }
+  panel.appendChild(main);
+  host.appendChild(panel);
 }
 
 function renderSkills()       {
@@ -1971,14 +2703,21 @@ function renderSkills()       {
       btn.appendChild(desc);
     }
     btn.setAttribute('aria-label', displayLabel(skill.label) + '，' + meta.textContent);
+    const previewThis = ()       => {
+      if (!previewSkill || previewSkill.label !== skill.label) {
+        previewSkill = skill; previewCard = null; commandPieceId = skill.pieceId; commandCollapsed = false; commandRenderKey = '';
+        render();
+      }
+    };
+    btn.addEventListener('mouseenter', previewThis);
+    btn.addEventListener('focus', previewThis);
     btn.addEventListener('click', () => {
       pendingFocus = true;
-      message = '技能：' + displayLabel(skill.label);
-      submit({
+      castWithCharge('skill', skill.pieceId, {
         kind: 'skill', pieceId: skill.pieceId,
         targetPieceId: skill.targetPieceId || undefined,
         targetX: skill.targetX ?? undefined, targetY: skill.targetY ?? undefined,
-      });
+      }, displayLabel(skill.label));
     });
     skillsEl.appendChild(btn);
   }
@@ -2052,15 +2791,22 @@ function renderCards()       {
       ? card.label.slice(card.cardName.length + 1) : card.label;
     btn.textContent = displayLabel(short);
     btn.setAttribute('aria-label', '打出判令卡 ' + displayLabel(card.label));
+    const previewThisCard = ()       => {
+      if (!previewCard || previewCard.label !== card.label) {
+        previewCard = card; previewSkill = null; commandRenderKey = '';
+        render();
+      }
+    };
+    btn.addEventListener('mouseenter', previewThisCard);
+    btn.addEventListener('focus', previewThisCard);
     btn.addEventListener('click', () => {
       pendingFocus = true;
-      message = '判令卡：' + displayLabel(card.label);
       say('card');
-      submit({
+      castWithCharge('card', commandPieceId, {
         kind: 'card', cardId: card.cardId,
         targetPieceId: card.targetPieceId || undefined,
         targetX: card.targetX ?? undefined, targetY: card.targetY ?? undefined,
-      });
+      }, displayLabel(card.label));
     });
     cardsEl.appendChild(btn);
   }
@@ -2079,9 +2825,14 @@ function onCell(x        , y        )       {
         if (move.captureId) { say('capture'); bumpCounter('captures'); unlockFileForCapture(move.captureId); }
         else playVoice('move');
         lastTo = { x: move.toX, y: move.toY };
-        setFx(move.toX, move.toY, move.captureId ? 'capture' : 'move');
+        setFx(move.toX, move.toY,
+          move.promoteTo ? 'promotion'
+          : Math.abs(move.toX - (getPiece(state, move.pieceId)?.x ?? move.toX)) === 2 && getPiece(state, move.pieceId)?.type === 'king' ? 'castle'
+          : move.captureId && getPiece(state, move.captureId)?.type === 'king' ? 'corehit'
+          : move.captureId ? 'capture' : 'move', mySide);
         playSound(move.captureId ? 'capture' : 'move');
         selected = null;
+        commandPieceId = move.pieceId; commandCollapsed = false; previewSkill = null; previewCard = null; commandRenderKey = '';
         const choicesEl = el('choices');
         if (choicesEl) choicesEl.innerHTML = '';
         submit({
@@ -2099,15 +2850,20 @@ function onCell(x        , y        )       {
         choicesEl.innerHTML = '';
         const label = document.createElement('span');
         label.className = 'choices-label';
-        label.textContent = distinct[0].promoteTo ? '選擇升變：' : '獵手連跳落點：';
+        label.textContent = distinct[0].promoteTo ? 'PROMOTION // 選擇升變形態' : 'CHAIN LEAP // 獵手連跳落點';
         choicesEl.appendChild(label);
         for (const move of distinct) {
           const btn = document.createElement('button');
-          btn.className = 'btn-primary';
+          btn.className = 'choice-card';
           btn.setAttribute('type', 'button');
-          btn.textContent = move.promoteTo
-            ? PIECE_NAMES[mySide][move.promoteTo]
+          if (move.promoteTo) btn.appendChild(artFigure(mySide, move.promoteTo, 'brave', 'art-figure choice-figure'));
+          const text = document.createElement('span');
+          text.className = 'choice-text';
+          text.textContent = move.promoteTo
+            ? PIECE_NAMES[mySide][move.promoteTo] + '｜' + SKILL_DEFS[mySide][move.promoteTo].name
             : move.extraToX === null ? '不連跳' : '連跳至 ' + 'abcdefgh'[move.extraToX] + (8 - (move.extraToY          ));
+          btn.appendChild(text);
+          btn.setAttribute('aria-label', text.textContent);
           btn.addEventListener('click', () => doMove(move));
           choicesEl.appendChild(btn);
         }
@@ -2124,18 +2880,21 @@ function onCell(x        , y        )       {
   }
   if (piece && piece.side === mySide && !isTrapped(state, piece)) {
     selected = piece.id;
+    commandPieceId = piece.id; commandCollapsed = false; previewSkill = null; previewCard = null; commandRenderKey = '';
     message = PIECE_NAMES[mySide][piece.type] + '｜' + TRAIT_NAMES[piece.trait] + '。點亮起的格子移動。';
     playSound('select');
     playVoice('select');
   } else if (piece && piece.side === mySide && isTrapped(state, piece)) {
     message = PIECE_NAMES[mySide][piece.type] + '受困中，本回合不能移動也不能放技能。換一顆棋子，或等救援技能。';
     selected = null;
+    commandPieceId = piece.id; commandCollapsed = false; commandRenderKey = '';
     playSound('error');
   } else if (selected) {
-    selected = null;
+    selected = null; commandPieceId = null; commandRenderKey = '';
     message = '那格不能移動，已取消選取。重新選一顆' + sideLabel(mySide) + '棋子。';
     playSound('error');
   } else if (piece) {
+    commandPieceId = piece.id; commandCollapsed = false; commandRenderKey = '';
     message = sideLabel(piece.side) + PIECE_NAMES[piece.side][piece.type] + '｜' + TRAIT_NAMES[piece.trait] +
       '。這是對手棋子；先選你的棋子，亮起紅框時可吃掉它。';
   } else {
@@ -2164,7 +2923,11 @@ function maybeAi()       {
       lastTo = { x: result.move.toX, y: result.move.toY };
       const mover = getPiece(state, result.move.pieceId);
       const trapped = !!(mover && willBeTrapped(state, mover));
-      setFx(result.move.toX, result.move.toY, trapped ? 'trapped' : result.move.captureId ? 'capture' : 'move');
+      setFx(result.move.toX, result.move.toY,
+        result.move.promoteTo ? 'promotion'
+        : trapped ? 'trapped'
+        : result.move.captureId && getPiece(state, result.move.captureId)?.type === 'king' ? 'corehit'
+        : result.move.captureId ? 'capture' : 'move', 'seaborn');
       playSound(trapped ? 'trapped' : result.move.captureId ? 'capture' : 'move');
     }
     if (result.skill) window.setTimeout(() => playSound('skill'), 190);
@@ -2188,6 +2951,8 @@ function maybeAi()       {
 function submit(event           )       {
   if (pendingSubmit && mode !== 'offline') { message = '上一步還在同步中，稍候。'; render(); return; }
   selected = null;
+  previewSkill = null; previewCard = null; commandRenderKey = '';
+  if (event.kind === 'endTurn' || event.kind === 'skill' || event.kind === 'card') commandPieceId = null;
   if (mode === 'offline') {
     const prevTide = state.pendingTide;
     let fxPos                                  = null;
@@ -2207,14 +2972,17 @@ function submit(event           )       {
     if (event.kind === 'move') {
       const mover = getPiece(state, event.pieceId);
       if (mover && willBeTrapped(state, mover)) {
-        setFx(event.toX, event.toY, 'trapped');
+        setFx(event.toX, event.toY, 'trapped', getPiece(state, event.pieceId)?.side || state.turn);
         fxPieceId = event.pieceId; fxState = 'trapped';
         message += '踏入敵對地板，受困一回合（獲得 1 資源）。';
         playSound('trapped');
         say('trapped');
       }
     } else if (event.kind === 'skill' || event.kind === 'card') {
-      if (fxPos) setFx(fxPos.x, fxPos.y, event.kind);
+      if (fxPos) {
+        const actor = event.kind === 'skill' ? getPiece(state, event.pieceId) : null;
+        setFx(fxPos.x, fxPos.y, event.kind, actor?.side || state.turn, actor?.type || '');
+      }
       if (event.kind === 'skill') {
         fxPieceId = event.pieceId; fxState = 'skill';
         bumpCounter('skills');
@@ -2225,7 +2993,7 @@ function submit(event           )       {
       playSound('end');
     }
     if (prevTide && (!state.pendingTide || state.pendingTide.x !== prevTide.x || state.pendingTide.y !== prevTide.y)) {
-      if (event.kind === 'endTurn') setFx(prevTide.x, prevTide.y, 'tide');
+      if (event.kind === 'endTurn') setFx(prevTide.x, prevTide.y, 'tide', 'seaborn');
       window.setTimeout(() => playSound('tide'), 300);
     }
     if (tutorialStep >= 0) {
@@ -2266,6 +3034,8 @@ function adoptGame(game
                                                                    
                                                                        
                                                       
+                                              
+                                                                        
  )       {
   // Stale-response guard: an older seq for the same game never overwrites newer state.
   if (game.id === gameId && typeof game.seq === 'number' && game.seq < seq) return;
@@ -2275,6 +3045,9 @@ function adoptGame(game
   seq = game.seq;
   state = game.state;
   if (game.yourSide) mySide = game.yourSide;
+  if (game.players) onlinePlayers = { tribunal: game.players.tribunal, seaborn: game.players.seaborn };
+  turnDeadlineAt = game.turnDeadlineAt ?? null;
+  turnPausedRemainingMs = game.turnPausedRemainingMs ?? null;
   drawOfferBy = game.drawOfferBy;
   winnerSide = game.winnerSide ?? state.winner ?? null;
   endReasonText = game.endReason ?? state.endReason ?? null;
@@ -2336,6 +3109,24 @@ function enterMode(next      , opts                         = {})       {
   const exitBtn = el('replay-exit')                            ;
   if (exitBtn) exitBtn.hidden = true;
   mode = next;
+  if (next !== 'online') {
+    cancelReconnect();
+    matchmakingState = 'idle';
+    onlineRoom = null;
+    onlinePlayers = { tribunal: null, seaborn: null };
+    spectatorCount = 0;
+    turnDeadlineAt = null;
+    turnPausedRemainingMs = null;
+    onlineLobbyKey = '';
+    onlineMatchbarKey = '';
+    if (socket) {
+      socketIntentionalClose = true;
+      try { socket.close(); } catch { /* already closed */ }
+      socket = null;
+    }
+    socketOpen = false;
+    socketClosed = false;
+  }
   const online = next === 'online';
   for (const id of ['room-ready', 'draw-offer', 'resign', 'go-offline']) {
     const btn = el(id)                            ;
@@ -2346,23 +3137,33 @@ function enterMode(next      , opts                         = {})       {
   renderConn();
 }
 
-function connectSocket()       {
+function connectSocket(joinType                              = spectating ? 'joinSpectate' : 'joinRoom')       {
+  if (!roomCode || !token) return;
   if (socket && socket.readyState === WebSocket.OPEN) {
-    socket.send(JSON.stringify({ type: 'joinRoom', code: roomCode }));
+    socket.send(JSON.stringify({ type: joinType, code: roomCode }));
     return;
   }
+  if (socket && socket.readyState === WebSocket.CONNECTING) return;
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   socketClosed = false;
-  socket = new WebSocket(proto + '//' + window.location.host + '/ws?token=' + token);
-  socket.addEventListener('open', () => {
+  const ws = new WebSocket(proto + '//' + window.location.host + '/ws?token=' + token);
+  socket = ws;
+  ws.addEventListener('open', () => {
+    if (socket !== ws) return;
+    const wasReconnect = reconnectAttempt > 0 || reconnectDeadline > 0;
     socketOpen = true;
     socketClosed = false;
+    cancelReconnect();
+    if (wasReconnect && mode === 'online') message = '已重新連線，回到原房間／原局。';
     renderConn();
-    socket?.send(JSON.stringify({ type: 'joinRoom', code: roomCode }));
+    ws.send(JSON.stringify({ type: joinType, code: roomCode }));
+    render();
   });
-  socket.addEventListener('message', (ev) => {
+  ws.addEventListener('message', (ev) => {
+    if (socket !== ws) return;
     const msg = JSON.parse(String(ev.data));
     if (msg.type === 'room') {
+      adoptRoom(msg.room);
       if (Array.isArray(msg.chat)) for (const entry of msg.chat) appendChat(entry);
       if (msg.game) adoptGame(msg.game);
       else {
@@ -2373,20 +3174,41 @@ function connectSocket()       {
       appendChat(msg.chat);
     } else if (msg.type === 'game') {
       adoptGame(msg.game);
+    } else if (msg.type === 'roomClosed') {
+      onlineRoom = null;
+      onlinePlayers = { tribunal: null, seaborn: null };
+      message = '房間已關閉。';
+      render();
     } else if (msg.type === 'error') {
       message = '後台拒絕：' + msg.message;
       playSound('error');
       refreshGame();
     }
   });
-  socket.addEventListener('close', () => {
+  ws.addEventListener('close', () => {
+    if (socket !== ws) return;
+    socket = null;
+    socketOpen = false;
+    if (socketIntentionalClose) {
+      socketIntentionalClose = false;
+      socketClosed = false;
+      renderConn();
+      return;
+    }
+    socketClosed = true;
+    renderConn();
+    if (mode === 'online' && roomCode) {
+      message = '連線中斷，正在自動重連；120 秒寬限內會回到原局，步時已暫停。';
+      scheduleReconnect();
+      render();
+    }
+  });
+  ws.addEventListener('error', () => {
+    if (socket !== ws) return;
     socketOpen = false;
     socketClosed = true;
     renderConn();
-    if (mode === 'online') {
-      message = '連線中斷，120 秒內重新整理或再按加入房間可回到原局。';
-      render();
-    }
+    renderOnlineStatus();
   });
 }
 
@@ -2480,7 +3302,7 @@ async function initOnline()                {
     doctorName = me.user.displayName || 'Doctor';
     const account = el('account');
     if (account) {
-      account.textContent = '帳號：' + me.user.displayName +
+      account.textContent = '帳號：' + me.user.displayName + '｜Elo ' + (me.user.rating ?? 1200) +
         (me.user.bound ? '（已綁定 Google）' : '（訪客；未綁定前清除瀏覽器資料會失去存檔）');
     }
     const googleStatus = await api('GET', '/api/auth/google/status').catch(() => ({ configured: false }));
@@ -2535,8 +3357,9 @@ function wireOnlineButtons()       {
   el('room-create')?.addEventListener('click', async () => {
     try {
       const data = await api('POST', '/api/rooms', {});
-      roomCode = data.room.code;
       enterMode('online');
+      adoptRoom(data.room);
+      mySide = 'tribunal';
       message = '房間碼 ' + roomCode + '，把碼給對手加入；你執審判庭。';
       connectSocket();
       render();
@@ -2548,9 +3371,10 @@ function wireOnlineButtons()       {
     if (!code) { message = '請輸入房間碼。'; render(); return; }
     try {
       const data = await api('POST', '/api/rooms/' + code + '/join', {});
-      roomCode = data.room.code;
       enterMode('online');
-      message = '已加入房間 ' + roomCode + '，按「準備」開局。';
+      adoptRoom(data.room);
+      mySide = data.room.isHost ? 'tribunal' : 'seaborn';
+      message = '已加入房間 ' + roomCode + '，雙方確認名牌後按「準備」開局。';
       connectSocket();
       render();
     } catch (err) { message = '加入失敗：' + (err         ).message; render(); }
@@ -2558,13 +3382,15 @@ function wireOnlineButtons()       {
   el('room-ready')?.addEventListener('click', async () => {
     try {
       const data = await api('POST', '/api/rooms/' + roomCode + '/ready', {});
-      if (data.game) { message = '開局。'; adoptGame(data.game); }
+      adoptRoom(data.room);
+      if (data.game) { message = '雙方已準備，開局。'; adoptGame(data.game); }
       else { message = '已準備，等待對手準備。'; render(); }
     } catch (err) { message = '準備失敗：' + (err         ).message; render(); }
   });
   el('draw-offer')?.addEventListener('click', async () => {
     try {
-      await api('POST', '/api/rooms/' + roomCode + '/draw-offer', {});
+      const data = await api('POST', '/api/rooms/' + roomCode + '/draw-offer', {});
+      adoptRoom(data.room);
       message = '已提出求和，等待對手同意。';
       render();
     } catch (err) { message = '求和失敗：' + (err         ).message; render(); }
@@ -2572,10 +3398,26 @@ function wireOnlineButtons()       {
   el('draw-accept')?.addEventListener('click', async () => {
     try {
       const data = await api('POST', '/api/rooms/' + roomCode + '/draw-accept', {});
+      adoptRoom(data.room);
       adoptGame(data.game);
     } catch (err) { message = '接受求和失敗：' + (err         ).message; render(); }
   });
   el('resign')?.addEventListener('click', async () => {
+    const btn = el('resign')                            ;
+    if (!resignArmed) {
+      resignArmed = true;
+      if (btn) { btn.textContent = '確認投降？再按一次'; btn.classList.add('danger-armed'); }
+      message = '投降確認：再按一次「確認投降」才會結束對局。';
+      render();
+      window.setTimeout(() => {
+        resignArmed = false;
+        const b = el('resign')                            ;
+        if (b) { b.textContent = '投降'; b.classList.remove('danger-armed'); }
+      }, 5000);
+      return;
+    }
+    resignArmed = false;
+    if (btn) { btn.textContent = '投降'; btn.classList.remove('danger-armed'); }
     try {
       const data = await api('POST', '/api/games/' + gameId + '/resign', {});
       adoptGame(data.game);
@@ -2589,36 +3431,55 @@ function wireOnlineButtons()       {
   });
   el('matchmake')?.addEventListener('click', async () => {
     try {
+      matchmakingState = 'searching';
+      render();
       const data = await api('POST', '/api/matchmaking', {});
       if (data.matched) {
-        roomCode = data.room.code;
         enterMode('online');
-        message = '配對成功，房間 ' + roomCode + '，你執海嗣。';
+        adoptRoom(data.room);
+        message = '配對成功，房間 ' + roomCode + '，雙方名牌已入座。';
         connectSocket();
         adoptGame(data.game);
       } else {
-        message = '配對中……有對手加入會自動開局，稍後再按一次查看。';
+        message = '配對中……依 Elo 尋找對手，成功會自動進入房間。';
         const poll = window.setInterval(async () => {
           const st = await api('GET', '/api/matchmaking').catch(() => null);
           if (st && st.game) {
             window.clearInterval(poll);
-            roomCode = st.room.code;
             enterMode('online');
-            message = '配對成功，你執審判庭。';
+            adoptRoom(st.room);
+            message = '配對成功，雙方名牌已入座。';
             connectSocket();
             adoptGame(st.game);
           }
         }, 3000);
-        window.setTimeout(() => window.clearInterval(poll), 120000);
+        window.setTimeout(() => {
+          window.clearInterval(poll);
+          if (matchmakingState === 'searching') {
+            matchmakingState = 'idle';
+            message = '配對等待逾時，可再按快速配對或改開房間。';
+            render();
+          }
+        }, 120000);
         render();
       }
-    } catch (err) { message = '配對失敗：' + (err         ).message; render(); }
+    } catch (err) {
+      matchmakingState = 'idle';
+      message = '配對失敗：' + (err         ).message;
+      render();
+    }
   });
   el('matchmake-ai')?.addEventListener('click', async () => {
     try {
       const data = await api('POST', '/api/matchmaking', { fillAi: true });
       if (data.aiFill) { enterMode('cloud'); message = 'AI 補位對局（困難）。'; adoptGame(data.game); }
-      else if (data.matched) { roomCode = data.room.code; enterMode('online'); connectSocket(); adoptGame(data.game); }
+      else if (data.matched) {
+        enterMode('online');
+        adoptRoom(data.room);
+        message = '配對成功，雙方名牌已入座。';
+        connectSocket();
+        adoptGame(data.game);
+      }
     } catch (err) { message = '配對失敗：' + (err         ).message; render(); }
   });
   el('room-spectate')?.addEventListener('click', async () => {
@@ -2627,31 +3488,29 @@ function wireOnlineButtons()       {
     if (!code) { message = '請輸入房間碼。'; render(); return; }
     try {
       const data = await api('GET', '/api/rooms/' + code + '/spectate');
-      roomCode = code;
       enterMode('online', { spectate: true });
-      message = '觀戰中（唯讀）。';
-      if (socket && socket.readyState === WebSocket.OPEN) {
-        socket.send(JSON.stringify({ type: 'joinSpectate', code }));
-      } else {
-        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        socketClosed = false;
-        socket = new WebSocket(proto + '//' + window.location.host + '/ws?token=' + token);
-        socket.addEventListener('open', () => {
-          socketOpen = true;
-          socketClosed = false;
-          renderConn();
-          socket?.send(JSON.stringify({ type: 'joinSpectate', code }));
-        });
-        socket.addEventListener('close', () => { socketOpen = false; socketClosed = true; renderConn(); });
-        socket.addEventListener('message', (ev) => {
-          const msg = JSON.parse(String(ev.data));
-          if (msg.type === 'room' && msg.game) adoptGame(msg.game);
-          if (msg.type === 'chat') appendChat(msg.chat);
-        });
-      }
+      adoptRoom(data.room);
+      roomCode = code;
+      if (Array.isArray(data.chat)) for (const entry of data.chat) appendChat(entry);
+      message = '觀戰中（唯讀）：雙方名牌與步時在戰況面板。';
+      connectSocket('joinSpectate');
       if (data.game) adoptGame(data.game); else render();
     } catch (err) { message = '觀戰失敗：' + (err         ).message; render(); }
   });
+  el('room-copy')?.addEventListener('click', async () => {
+    if (!roomCode) return;
+    try {
+      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(roomCode);
+      else throw new Error('clipboard unavailable');
+      message = '房間碼 ' + roomCode + ' 已複製，傳給對手加入。';
+    } catch {
+      const input = el('room-code')                           ;
+      if (input) { input.value = roomCode; input.focus(); input.select?.(); }
+      message = '房間碼 ' + roomCode + ' 已填入輸入框，請手動複製。';
+    }
+    render();
+  });
+  el('room-reconnect')?.addEventListener('click', () => reconnectNow());
   el('chat-send')?.addEventListener('click', () => {
     const input = el('chat-input')                           ;
     const text = (input?.value || '').trim();
@@ -2961,6 +3820,7 @@ function loadShellSettings()       {
   const weak = typeof navigator !== 'undefined' && typeof navigator.hardwareConcurrency === 'number' && navigator.hardwareConcurrency <= 2;
   if (osReduced) settings.reduced = true;
   if ((weak || osReduced) && !settings.userViewChoice) { settings.view25 = false; settings.ambience = false; }
+  if (weak && !settings.fxUserChoice) settings.fxLevel = 'low';
 }
 function saveShellSettings()       {
   try { window.localStorage?.setItem(SHELL_KEY, JSON.stringify(settings)); } catch { /* private mode */ }
@@ -2977,7 +3837,9 @@ function applyBodyClasses()       {
   document.body.className =
     (settings.anim && !settings.reduced ? 'anim' : '') +
     (settings.ambience && !settings.reduced ? '' : ' no-ambience') +
-    (tideHigh ? ' tide-high' : '');
+    (tideHigh ? ' tide-high' : '') +
+    (settings.fxLevel === 'off' || settings.reduced || !settings.anim ? ' fx-off' : settings.fxLevel === 'low' ? ' fx-low' : ' fx-high');
+  syncArtVideos();
 }
 function applyTheme()       {
   if (typeof document !== 'undefined' && document.documentElement) {
@@ -2998,6 +3860,8 @@ function applySettingsUI()       {
   setChecked('set-view25', settings.view25);
   setChecked('set-ambience', settings.ambience);
   setChecked('set-reduced', settings.reduced);
+  const fxSel = el('set-fx-level')                            ;
+  if (fxSel) fxSel.value = settings.fxLevel || 'high';
   const setRange = (id        , v        )       => {
     const input = el(id)                           ;
     if (input) input.value = String(v);
@@ -3016,7 +3880,14 @@ function applySettingsUI()       {
 
 // ---------- view switching ----------
 function showView(name        )       {
+  const changed = currentView !== name;
   currentView = name;
+  document.body.dataset.view = name;
+  if (changed && typeof window.scrollTo === 'function') {
+    try {
+      window.scrollTo({ top: 0, behavior: settings.anim && !settings.reduced ? 'smooth' : 'auto' });
+    } catch { window.scrollTo(0, 0); }
+  }
   for (const view of ['home', 'files', 'chapter', 'daily', 'game', 'settings']) {
     const section = el('view-' + view);
     if (section) section.className = 'view' + (view === name ? ' active' : '');
@@ -3048,7 +3919,26 @@ function startOfflineGame(next           , stageId                = null)       
   showView('game');
 }
 
-// ---------- original geometric mini figures ----------
+// ---------- original chibi mini figures (avatar style language) ----------
+// Style: big head / small body, thick outline, soft cel shading. Tribunal =
+// black-white uniform + small lantern; Seaborn = teal shell + glow organs.
+// Same definition serves board pieces and enlarged file-page figures.
+let figSeq = 0;
+const ART_PATHS                         = {
+  'tribunal-pawn': 'art/watchman.webp',
+  'tribunal-knight': 'art/knight.webp',
+  'tribunal-bishop': 'art/inquisitor.webp',
+  'tribunal-rook': 'art/lighthouse-guard.webp',
+  'tribunal-queen': 'art/irene.webp',
+  'tribunal-king': 'art/grand-inquisitor.webp',
+  'seaborn-pawn': 'art/larva.webp',
+  'seaborn-knight': 'art/hunter.webp',
+  'seaborn-bishop': 'art/priest.webp',
+  'seaborn-rook': 'art/reef.webp',
+  'seaborn-queen': 'art/tide-mother.webp',
+  'seaborn-king': 'art/deep-heart.webp',
+};
+const ART_VIDEO = { idle: 'art/irene-idle.mp4', win: 'art/irene-win.mp4', poster: 'art/irene.webp' };
 function svgEl(tag        , attrs                        , parent          )      {
   const node = typeof document.createElementNS === 'function'
     ? document.createElementNS('http://www.w3.org/2000/svg', tag)
@@ -3057,126 +3947,424 @@ function svgEl(tag        , attrs                        , parent          )    
   if (parent) (parent               ).appendChild(node);
   return node;
 }
-function buildFigure(side      , type        )      {
-  const svg = svgEl('svg', { viewBox: '0 0 100 100', class: 'fig', 'aria-hidden': 'true' });
-  // Elliptical ground shadow (shape-coded base plate differs per faction).
-  svgEl('ellipse', { cx: '50', cy: '92', rx: '30', ry: '6', class: 'fig-shadow' }, svg);
+                                                                                    
+function figPainter(g     )             {
+  return (tag, attrs, parent) => svgEl(tag, attrs, parent || g);
+}
+function traitBadge(g     , trait        , side      )       {
+  const s = figPainter(g);
+  const bg = side === 'tribunal' ? '#F5F5F2' : '#0E323C';
+  const fg = side === 'tribunal' ? '#1B1B1B' : '#9FD8DE';
+  const badge = s('g', { class: 'fig-trait trait-' + trait });
+  s('circle', { cx: '84', cy: '16', r: '9', fill: bg, stroke: '#111111', 'stroke-width': '2.4' }, badge);
+  if (trait === 'swift') s('path', { d: 'M78 12 L84 16 L78 20 M84 12 L90 16 L84 20', fill: 'none', stroke: fg, 'stroke-width': '2.2', 'stroke-linecap': 'round' }, badge);
+  else if (trait === 'keen') { s('path', { d: 'M77 16 Q84 10 91 16 Q84 22 77 16 Z', fill: 'none', stroke: fg, 'stroke-width': '2' }, badge); s('circle', { cx: '84', cy: '16', r: '2.2', fill: fg }, badge); }
+  else if (trait === 'guardian') s('path', { d: 'M84 9 L90 12 L89 19 Q84 23 79 19 L78 12 Z', fill: 'none', stroke: fg, 'stroke-width': '2.2' }, badge);
+  else s('polygon', { points: '84,9 90,16 84,23 78,16', fill: '#F2C14E', stroke: '#111111', 'stroke-width': '1.6' }, badge);
+}
+function buildFigure(side      , type        , trait = 'brave', detail = false)      {
+  const uid = 'fg' + (++figSeq);
+  const svg = svgEl('svg', { viewBox: '0 0 100 100', class: 'fig' + (detail ? ' fig-detail' : ''), 'aria-hidden': 'true', 'data-figure': side + '-' + type, 'data-trait': trait });
+  const defs = svgEl('defs', {}, svg);
+  const grad = (id        , stops                    , radial = false)       => {
+    const gr = svgEl(radial ? 'radialGradient' : 'linearGradient',
+      radial ? { id: uid + id, cx: '38%', cy: '30%', r: '80%' } : { id: uid + id, x1: '0', y1: '0', x2: '1', y2: '1' }, defs);
+    for (const [off, col] of stops) svgEl('stop', { offset: off, 'stop-color': col }, gr);
+  };
+  grad('coat', [['0', '#4A4A46'], ['55%', '#2B2B2B'], ['100%', '#171717']]);
+  grad('cloth', [['0', '#FFFFFF'], ['100%', '#CFCFC8']]);
+  grad('skin', [['0', '#FFE7C9'], ['100%', '#E4B98F']], true);
+  grad('sea', [['0', '#57B7C4'], ['55%', '#2E7F8F'], ['100%', '#164E5E']]);
+  grad('shell', [['0', '#6E8B93'], ['100%', '#2C454D']]);
+  grad('glow', [['0', '#FFF6D8'], ['55%', '#F2C14E'], ['100%', 'rgba(242,193,78,0)']], true);
+  grad('core', [['0', '#EAFBFC'], ['55%', '#7FD4F2'], ['100%', '#1E6E7E']], true);
+  // Ground shadow scales with the breathing body (CSS), base plate is shape-coded.
+  svgEl('ellipse', { cx: '50', cy: '93', rx: '31', ry: '6.5', class: 'fig-shadow' }, svg);
+  const s = figPainter(svg);
   if (side === 'tribunal') {
-    svgEl('polygon', { points: '24,84 76,84 84,92 76,98 24,98 16,92', fill: '#1B1B1B', stroke: '#F5F5F2', 'stroke-width': '2' }, svg);
-    svgEl('rect', { x: '42', y: '89', width: '16', height: '3', fill: '#F2C14E' }, svg);
+    s('polygon', { points: '22,83 78,83 87,91 78,99 22,99 13,91', fill: '#1B1B1B', stroke: '#F5F5F2', 'stroke-width': '2.6', 'stroke-linejoin': 'round' });
+    s('polygon', { points: '27,86 73,86 79,91 73,96 27,96 21,91', fill: 'none', stroke: '#4A4A46', 'stroke-width': '1.4' });
+    s('rect', { x: '41', y: '89', width: '18', height: '3.4', fill: '#F2C14E' });
+    for (const x of [28, 72]) s('circle', { cx: String(x), cy: '91', r: '1.7', fill: '#B8B8B2' });
   } else {
-    svgEl('path', { d: 'M16 90 Q28 82 40 90 T64 90 T88 90 L84 97 Q50 103 20 97 Z', fill: '#0E323C', stroke: '#9FD8DE', 'stroke-width': '2', 'stroke-dasharray': '4 3' }, svg);
+    s('path', { d: 'M14 90 Q26 81 38 90 T62 90 T88 90 L84 98 Q50 104 18 98 Z', fill: '#0E323C', stroke: '#9FD8DE', 'stroke-width': '2.6', 'stroke-dasharray': '5 3', 'stroke-linejoin': 'round' });
+    s('path', { d: 'M24 93 Q34 88 44 93 T66 93', fill: 'none', stroke: '#57B7C4', 'stroke-width': '1.6' });
+    for (const x of [30, 50, 70]) s('circle', { cx: String(x), cy: '95', r: '1.6', fill: '#D9F4F1' });
   }
   const body = svgEl('g', { class: 'fig-body' }, svg);
-  if (side === 'tribunal') buildTribunalFigure(body, type);
-  else buildSeabornFigure(body, type);
+  if (side === 'tribunal') buildTribunalFigure(body, type, uid, detail);
+  else buildSeabornFigure(body, type, uid, detail);
+  traitBadge(svg, trait, side);
   return svg;
 }
-function buildTribunalFigure(g     , type        )       {
-  const coat = type === 'queen' ? '#232323' : '#2E2E2E';
-  const trim = type === 'queen' ? '#F2C14E' : '#F5F5F2';
-  // Cloak / uniform silhouette.
-  svgEl('path', { d: 'M34 88 L40 52 Q50 46 60 52 L66 88 Q50 93 34 88 Z', fill: coat, stroke: '#111111', 'stroke-width': '2' }, g);
-  svgEl('path', { d: 'M50 52 L50 88', stroke: trim, 'stroke-width': '2.5' }, g);
-  svgEl('rect', { x: '40', y: '68', width: '20', height: '4', fill: '#F2C14E' }, g);
-  // Head.
-  svgEl('circle', { cx: '50', cy: '38', r: '15', fill: '#EFD3B3', stroke: '#111111', 'stroke-width': '2' }, g);
-  svgEl('circle', { cx: '45', cy: '38', r: '1.8', fill: '#1B1B1B' }, g);
-  svgEl('circle', { cx: '55', cy: '38', r: '1.8', fill: '#1B1B1B' }, g);
-  const lantern = (x        , y        , big = false)       => {
-    const lg = svgEl('g', { class: 'fig-lantern' }, g);
-    const w = big ? 15 : 11; const h = big ? 19 : 14;
-    svgEl('path', { d: 'M' + x + ' ' + (y - 8) + ' L' + x + ' ' + y, stroke: '#8A6414', 'stroke-width': '2' }, lg);
-    svgEl('rect', { x: String(x - w / 2), y: String(y), width: String(w), height: String(h), fill: '#2A200C', stroke: '#F2C14E', 'stroke-width': '2.5' }, lg);
-    svgEl('circle', { cx: String(x), cy: String(y + h / 2), r: big ? '4.5' : '3.4', fill: '#FFE9A8' }, lg);
+function buildTribunalFigure(g     , type        , uid        , detail         )       {
+  const s = figPainter(g);
+  const queen = type === 'queen';
+  const coat = 'url(#' + uid + 'coat)';
+  const cloth = 'url(#' + uid + 'cloth)';
+  const ink = '#141414';
+  // Cape / cloak back layer (sways as its own layer).
+  const cape = s('g', { class: 'fig-cape' });
+  s('path', { d: queen || type === 'king'
+    ? 'M34 50 Q22 72 26 90 L40 86 Q36 66 40 52 Z M66 50 Q78 72 74 90 L60 86 Q64 66 60 52 Z'
+    : 'M36 52 Q28 72 31 88 L42 85 Q39 66 42 54 Z', fill: '#1F1F1F', stroke: ink, 'stroke-width': '2.4', 'stroke-linejoin': 'round' }, cape);
+  // Boots + legs.
+  s('path', { d: 'M40 82 L39 92 L47 92 L47 82 Z M53 82 L53 92 L61 92 L60 82 Z', fill: '#232323', stroke: ink, 'stroke-width': '2.2' });
+  s('path', { d: 'M38 90 L48 90 L48 94 L36 94 Z M52 90 L62 90 L64 94 L52 94 Z', fill: '#111111', stroke: ink, 'stroke-width': '1.8' });
+  // Coat: layered skirt, side shade, lapels, buttons, belt.
+  s('path', { d: 'M33 88 L38 50 Q50 43 62 50 L67 88 Q58 92 50 88 Q42 92 33 88 Z', fill: coat, stroke: ink, 'stroke-width': '2.8', 'stroke-linejoin': 'round' });
+  s('path', { d: 'M50 46 L62 50 L67 88 Q58 92 50 88 Z', fill: 'rgba(0,0,0,.28)' });
+  s('path', { d: 'M42 48 L50 58 L58 48 L55 66 L45 66 Z', fill: cloth, stroke: ink, 'stroke-width': '2' });
+  s('path', { d: 'M42 48 L50 58 L45 66 M58 48 L50 58 L55 66', fill: 'none', stroke: '#8A8A84', 'stroke-width': '1.4' });
+  s('path', { d: 'M50 66 L50 87', stroke: queen ? '#F2C14E' : '#F5F5F2', 'stroke-width': '2.2' });
+  for (const y of [70, 76, 82]) s('circle', { cx: '46.5', cy: String(y), r: '1.5', fill: '#F2C14E', stroke: ink, 'stroke-width': '.8' });
+  s('rect', { x: '37', y: '66', width: '26', height: '5.5', fill: '#171717', stroke: ink, 'stroke-width': '1.8' });
+  s('rect', { x: '46', y: '66.8', width: '8', height: '4', fill: 'none', stroke: '#F2C14E', 'stroke-width': '1.8' });
+  s('path', { d: 'M38 84 Q50 88 62 84', fill: 'none', stroke: '#F2C14E', 'stroke-width': '1.6', 'stroke-dasharray': '3 2.4' });
+  // Arms (sleeves + hands), weapon arm gets its own micro-motion layer.
+  s('path', { d: 'M39 53 Q30 60 29 70 L36 73 Q38 63 43 57 Z', fill: coat, stroke: ink, 'stroke-width': '2.4' });
+  s('circle', { cx: '31', cy: '72', r: '4', fill: 'url(#' + uid + 'skin)', stroke: ink, 'stroke-width': '2' });
+  const armR = s('g', { class: 'fig-weapon' });
+  s('path', { d: 'M61 53 Q70 60 71 70 L64 73 Q62 63 57 57 Z', fill: coat, stroke: ink, 'stroke-width': '2.4' }, armR);
+  s('circle', { cx: '69', cy: '72', r: '4', fill: 'url(#' + uid + 'skin)', stroke: ink, 'stroke-width': '2' }, armR);
+  // Head: big-head chibi, cel shade, ears, expressive face.
+  s('circle', { cx: '35', cy: '39', r: '4.5', fill: 'url(#' + uid + 'skin)', stroke: ink, 'stroke-width': '2' });
+  s('circle', { cx: '65', cy: '39', r: '4.5', fill: 'url(#' + uid + 'skin)', stroke: ink, 'stroke-width': '2' });
+  s('ellipse', { cx: '50', cy: '37', rx: '17', ry: '16', fill: 'url(#' + uid + 'skin)', stroke: ink, 'stroke-width': '2.8' });
+  s('path', { d: 'M58 23 Q68 32 64 46 Q60 52 54 53 Q62 40 58 23 Z', fill: 'rgba(190,130,80,.20)' });
+  const brow = (d        , cls        )       => { s('path', { d, class: 'fig-brow ' + cls, fill: 'none', stroke: '#2B2B2B', 'stroke-width': '2.2', 'stroke-linecap': 'round' }); };
+  brow('M40 34 Q44 32 47 34', 'fig-brow-l'); brow('M53 34 Q56 32 60 34', 'fig-brow-r');
+  for (const cx of [44, 56]) {
+    const eye = s('g', { class: 'fig-eye' });
+    s('ellipse', { cx: String(cx), cy: '39', rx: '3.1', ry: '4', fill: '#FFFFFF', stroke: ink, 'stroke-width': '1.6' }, eye);
+    s('circle', { cx: String(cx), cy: '39.6', r: '2.1', fill: queen ? '#3E6E5E' : '#2B2B2B' }, eye);
+    s('circle', { cx: String(cx + 0.8), cy: '38.2', r: '.85', fill: '#FFFFFF' }, eye);
+    s('circle', { cx: String(cx - 0.7), cy: '40.8', r: '.45', fill: 'rgba(255,255,255,.82)' }, eye);
+    s('path', { d: 'M' + (cx - 3.4) + ' 36.4 Q' + cx + ' 34.4 ' + (cx + 3.4) + ' 36.4', fill: 'none', stroke: ink, 'stroke-width': '2', 'stroke-linecap': 'round' }, eye);
+  }
+  s('path', { d: 'M50 41 L49 45 Q50 46 51.4 45.4', fill: 'none', stroke: '#C98F5F', 'stroke-width': '1.5', 'stroke-linecap': 'round' });
+  s('path', { d: 'M46 48.5 Q50 50.5 54 48.5', class: 'fig-mouth', fill: 'none', stroke: '#8A4B3A', 'stroke-width': '2', 'stroke-linecap': 'round' });
+  s('path', { d: 'M45.5 48 Q50 53 54.5 48 Q50 50 45.5 48 Z', class: 'fig-mouth-happy', fill: '#8A4B3A', stroke: ink, 'stroke-width': '1.2' });
+  s('ellipse', { cx: '39', cy: '46', rx: '3.6', ry: '2', fill: 'rgba(232,150,130,.45)' });
+  s('ellipse', { cx: '61', cy: '46', rx: '3.6', ry: '2', fill: 'rgba(232,150,130,.45)' });
+  const lantern = (x        , y        , big = false, parent      )       => {
+    const lg = s('g', { class: 'fig-lantern' }, parent);
+    const w = big ? 16 : 12; const h = big ? 20 : 15;
+    s('circle', { cx: String(x), cy: String(y + h / 2), r: big ? '15' : '11', fill: 'url(#' + uid + 'glow)', class: 'fig-lamp-glow' }, lg);
+    s('path', { d: 'M' + x + ' ' + (y - 9) + ' Q' + (x + 3) + ' ' + (y - 4) + ' ' + x + ' ' + y, fill: 'none', stroke: '#8A6414', 'stroke-width': '2.2' }, lg);
+    s('circle', { cx: String(x), cy: String(y - 9), r: '2.4', fill: 'none', stroke: '#8A6414', 'stroke-width': '2' }, lg);
+    s('path', { d: 'M' + (x - w / 2 - 2) + ' ' + y + ' L' + (x + w / 2 + 2) + ' ' + y + ' L' + (x + w / 2) + ' ' + (y + 4) + ' L' + (x - w / 2) + ' ' + (y + 4) + ' Z', fill: '#3A2C10', stroke: '#F2C14E', 'stroke-width': '2' }, lg);
+    s('rect', { x: String(x - w / 2), y: String(y + 3), width: String(w), height: String(h - 5), fill: '#FFF3C4', stroke: '#8A6414', 'stroke-width': '2.4' }, lg);
+    s('path', { d: 'M' + x + ' ' + (y + 3) + ' L' + x + ' ' + (y + h - 2) + ' M' + (x - w / 2) + ' ' + (y + h / 2) + ' L' + (x + w / 2) + ' ' + (y + h / 2), stroke: '#8A6414', 'stroke-width': '1.4' }, lg);
+    s('path', { d: 'M' + x + ' ' + (y + 5) + ' Q' + (x + 3.4) + ' ' + (y + h / 2) + ' ' + x + ' ' + (y + h - 4) + ' Q' + (x - 3.4) + ' ' + (y + h / 2) + ' ' + x + ' ' + (y + 5) + ' Z', fill: '#F2C14E', class: 'fig-flame' }, lg);
+    s('rect', { x: String(x - w / 2 - 1), y: String(y + h - 2), width: String(w + 2), height: '3.4', fill: '#3A2C10', stroke: '#F2C14E', 'stroke-width': '1.8' }, lg);
   };
   const rapier = (x1        , y1        , x2        , y2        )       => {
-    svgEl('path', { d: 'M' + x1 + ' ' + y1 + ' L' + x2 + ' ' + y2, stroke: '#D8D8D2', 'stroke-width': '3', 'stroke-linecap': 'round' }, g);
-    svgEl('path', { d: 'M' + (x1 - 4) + ' ' + (y1 + 4) + ' L' + (x1 + 4) + ' ' + (y1 - 4), stroke: '#F2C14E', 'stroke-width': '3' }, g);
+    const rg = s('g', { class: 'fig-blade' }, armR);
+    s('path', { d: 'M' + x1 + ' ' + y1 + ' L' + x2 + ' ' + y2, stroke: '#EDEDE8', 'stroke-width': '3.6', 'stroke-linecap': 'round' }, rg);
+    s('path', { d: 'M' + x1 + ' ' + y1 + ' L' + x2 + ' ' + y2, stroke: '#8A8A84', 'stroke-width': '1.2', 'stroke-linecap': 'round' }, rg);
+    s('path', { d: 'M' + (x1 - 5) + ' ' + (y1 + 5) + ' Q' + x1 + ' ' + (y1 - 2) + ' ' + (x1 + 5) + ' ' + (y1 - 5), fill: 'none', stroke: '#F2C14E', 'stroke-width': '3' }, rg);
+    s('path', { d: 'M' + x1 + ' ' + y1 + ' L' + (x1 - 5) + ' ' + (y1 + 7), stroke: '#2B2B2B', 'stroke-width': '4', 'stroke-linecap': 'round' }, rg);
+    s('circle', { cx: String(x1 - 6), cy: String(y1 + 8), r: '2.4', fill: '#F2C14E', stroke: ink, 'stroke-width': '1.2' }, rg);
   };
+  const shield = (x        , big = false)       => {
+    const w = big ? 24 : 18;
+    s('path', { d: 'M' + x + ' 48 L' + (x + w) + ' 43 L' + (x + w) + ' 72 Q' + (x + w / 2) + ' 84 ' + x + ' 76 Z', fill: '#313131', stroke: '#F5F5F2', 'stroke-width': '2.6', 'stroke-linejoin': 'round' });
+    s('path', { d: 'M' + (x + 4) + ' 52 L' + (x + w - 4) + ' 49 L' + (x + w - 4) + ' 70 Q' + (x + w / 2) + ' 78 ' + (x + 4) + ' 72 Z', fill: 'none', stroke: '#F2C14E', 'stroke-width': '1.8' });
+    s('polygon', { points: (x + w / 2) + ',55 ' + (x + w / 2 + 4) + ',62 ' + (x + w / 2) + ',69 ' + (x + w / 2 - 4) + ',62', fill: '#F2C14E' });
+  };
+  const hair = s('g', { class: 'fig-hair' });
   if (type === 'pawn') {
-    svgEl('path', { d: 'M34 40 Q36 20 50 20 Q64 20 66 40 L60 34 Q50 28 40 34 Z', fill: '#3A3A38', stroke: '#111111', 'stroke-width': '2' }, g);
-    lantern(26, 62);
-    rapier(64, 62, 80, 44);
+    s('path', { d: 'M32 42 Q30 18 50 17 Q70 18 68 42 L61 36 Q62 27 50 26 Q38 27 39 36 Z', fill: '#3A3A38', stroke: ink, 'stroke-width': '2.6' }, hair);
+    s('path', { d: 'M40 26 Q44 21 50 20 M56 21 Q61 24 62 30', fill: 'none', stroke: '#6E6E68', 'stroke-width': '1.8', 'stroke-linecap': 'round' }, hair);
+    s('rect', { x: '34', y: '17', width: '32', height: '6', fill: '#232323', stroke: ink, 'stroke-width': '2' }, hair);
+    lantern(24, 64); rapier(67, 66, 84, 46);
   } else if (type === 'knight') {
-    svgEl('path', { d: 'M35 38 Q36 20 50 20 Q64 20 65 38 L58 38 L58 30 L42 30 L42 38 Z', fill: '#4A4A46', stroke: '#111111', 'stroke-width': '2' }, g);
-    svgEl('path', { d: 'M50 20 Q58 8 68 12 Q58 16 54 24 Z', fill: '#F2C14E' }, g);
-    rapier(66, 66, 86, 34);
-    svgEl('polygon', { points: '20,54 34,50 34,76 27,84 20,76', fill: '#313131', stroke: '#F5F5F2', 'stroke-width': '2' }, g);
+    s('path', { d: 'M33 40 Q33 17 50 16 Q67 17 67 40 L60 40 L60 30 L40 30 L40 40 Z', fill: '#55554F', stroke: ink, 'stroke-width': '2.6' }, hair);
+    s('path', { d: 'M36 30 L64 30 M50 16 L50 30', stroke: '#2B2B2B', 'stroke-width': '1.8' }, hair);
+    s('path', { d: 'M50 16 Q56 3 70 5 Q60 10 55 20 Z M52 15 Q62 6 72 10 Q61 13 56 21 Z', fill: '#F2C14E', stroke: '#8A6414', 'stroke-width': '1.6' }, hair);
+    shield(13); rapier(68, 68, 88, 32);
   } else if (type === 'bishop') {
-    svgEl('path', { d: 'M38 34 L50 8 L62 34 Q50 28 38 34 Z', fill: '#F5F5F2', stroke: '#111111', 'stroke-width': '2' }, g);
-    svgEl('path', { d: 'M50 14 L50 28 M44 21 L56 21', stroke: '#F2C14E', 'stroke-width': '3' }, g);
-    svgEl('path', { d: 'M74 88 L74 40', stroke: '#8A6414', 'stroke-width': '3.5' }, g);
-    svgEl('polygon', { points: '74,26 82,38 74,50 66,38', fill: 'none', stroke: '#F2C14E', 'stroke-width': '2.5' }, g);
-    lantern(26, 64);
+    s('path', { d: 'M36 36 L50 6 L64 36 Q50 29 36 36 Z', fill: cloth, stroke: ink, 'stroke-width': '2.6', 'stroke-linejoin': 'round' }, hair);
+    s('path', { d: 'M50 12 L50 29 M43 20 L57 20', stroke: '#F2C14E', 'stroke-width': '3.2', 'stroke-linecap': 'round' }, hair);
+    s('path', { d: 'M40 32 Q50 27 60 32', fill: 'none', stroke: '#8A6414', 'stroke-width': '1.8', 'stroke-dasharray': '3 2' }, hair);
+    s('path', { d: 'M76 90 L76 42', stroke: '#8A6414', 'stroke-width': '4', 'stroke-linecap': 'round' });
+    s('polygon', { points: '76,24 85,38 76,52 67,38', fill: 'rgba(242,193,78,.18)', stroke: '#F2C14E', 'stroke-width': '2.6' });
+    s('circle', { cx: '76', cy: '38', r: '3.4', fill: '#FFE9A8', class: 'fig-glowdot' });
+    lantern(23, 66);
   } else if (type === 'rook') {
-    svgEl('path', { d: 'M34 34 L34 20 L42 20 L42 26 L48 26 L48 20 L56 20 L56 26 L62 26 L62 20 L68 20 L68 34 Q50 28 34 34 Z', fill: '#6E695E', stroke: '#111111', 'stroke-width': '2' }, g);
-    svgEl('polygon', { points: '16,50 36,44 36,82 26,90 16,82', fill: '#313131', stroke: '#F2C14E', 'stroke-width': '2.5' }, g);
-    lantern(78, 52, true);
-  } else if (type === 'queen') {
-    // Irene: black/white/gold, bob hair, lantern + rapier + hand cannon.
-    svgEl('path', { d: 'M33 52 Q30 22 50 20 Q70 22 67 52 L60 52 Q62 34 50 32 Q38 34 40 52 Z', fill: '#1B1B1B', stroke: '#000000', 'stroke-width': '2' }, g);
-    svgEl('path', { d: 'M40 52 L60 52 L56 60 L44 60 Z', fill: '#F5F5F2' }, g);
-    svgEl('polygon', { points: '50,12 55,20 50,28 45,20', fill: '#F2C14E', stroke: '#8A6414', 'stroke-width': '1.5' }, g);
-    lantern(22, 58, true);
-    rapier(66, 60, 88, 30);
-    svgEl('rect', { x: '60', y: '70', width: '16', height: '7', fill: '#4A4A46', stroke: '#111111', 'stroke-width': '2', transform: 'rotate(-18 68 73)' }, g);
-  } else { // king: grand inquisitor
-    svgEl('path', { d: 'M36 36 L42 12 L50 24 L58 12 L64 36 Q50 29 36 36 Z', fill: '#1B1B1B', stroke: '#F2C14E', 'stroke-width': '2.5' }, g);
-    svgEl('circle', { cx: '50', cy: '20', r: '3.5', fill: '#F2C14E' }, g);
-    svgEl('path', { d: 'M30 88 Q26 58 38 50 L34 88 Z M70 88 Q74 58 62 50 L66 88 Z', fill: '#3A3A38' }, g);
-    lantern(24, 54, true);
-    svgEl('path', { d: 'M78 88 L78 36', stroke: '#8A6414', 'stroke-width': '3.5' }, g);
-    svgEl('circle', { cx: '78', cy: '30', r: '7', fill: 'none', stroke: '#F2C14E', 'stroke-width': '2.5' }, g);
+    s('path', { d: 'M32 36 L32 18 L41 18 L41 25 L47 25 L47 18 L54 18 L54 25 L60 25 L60 18 L68 18 L68 36 Q50 29 32 36 Z', fill: '#7A7466', stroke: ink, 'stroke-width': '2.6', 'stroke-linejoin': 'round' }, hair);
+    s('path', { d: 'M36 29 L64 29 M41 18 L41 29 M60 18 L60 29', stroke: '#4A463C', 'stroke-width': '1.6' }, hair);
+    shield(10, true); lantern(80, 54, true);
+  } else if (queen) {
+    // Avatar likeness: silver long ponytail, black feather ornament, waist lantern.
+    s('path', { d: 'M62 24 Q82 34 80 62 Q78 82 68 88 Q74 58 60 38 Z', fill: '#D8DCE2', stroke: ink, 'stroke-width': '2.6', 'stroke-linejoin': 'round' }, hair);
+    s('path', { d: 'M66 34 Q76 48 73 72 M62 42 Q70 56 68 78', fill: 'none', stroke: '#9AA3AE', 'stroke-width': '1.8', 'stroke-linecap': 'round' }, hair);
+    s('path', { d: 'M31 54 Q27 18 50 16 Q73 18 69 54 L61 54 Q64 32 50 30 Q36 32 39 54 Z', fill: '#E8ECF1', stroke: ink, 'stroke-width': '2.6' }, hair);
+    s('path', { d: 'M38 30 Q44 21 52 20 M55 21 Q62 25 63 34', fill: 'none', stroke: '#AEB7C2', 'stroke-width': '2', 'stroke-linecap': 'round' }, hair);
+    s('path', { d: 'M35 24 Q24 14 14 18 Q24 22 30 32 Z M37 28 Q27 24 19 29 Q29 31 34 37 Z', fill: '#1B1B1B', stroke: ink, 'stroke-width': '1.8' }, hair);
+    s('polygon', { points: '50,9 55,17 50,25 45,17', fill: '#F2C14E', stroke: '#8A6414', 'stroke-width': '1.6' }, hair);
+    lantern(30, 70, false); rapier(68, 64, 90, 30);
+    const cannon = s('g', { class: 'fig-cannon', transform: 'rotate(-16 66 76)' }, armR);
+    s('rect', { x: '56', y: '72', width: '22', height: '8', fill: '#4A4A46', stroke: ink, 'stroke-width': '2.2' }, cannon);
+    s('rect', { x: '74', y: '71', width: '6', height: '10', fill: '#232323', stroke: ink, 'stroke-width': '2' }, cannon);
+    s('path', { d: 'M62 72 L62 80 M69 72 L69 80', stroke: '#F2C14E', 'stroke-width': '2' }, cannon);
+    s('path', { d: 'M60 80 L58 87 L64 87 L64 80 Z', fill: '#2B2B2B', stroke: ink, 'stroke-width': '1.8' }, cannon);
+  } else {
+    s('path', { d: 'M34 38 L41 10 L50 23 L59 10 L66 38 Q50 30 34 38 Z', fill: '#1B1B1B', stroke: '#F2C14E', 'stroke-width': '2.8', 'stroke-linejoin': 'round' }, hair);
+    s('path', { d: 'M41 14 L46 27 M59 14 L54 27', stroke: '#4A4A46', 'stroke-width': '1.8' }, hair);
+    s('circle', { cx: '50', cy: '19', r: '4', fill: '#F2C14E', stroke: '#8A6414', 'stroke-width': '1.6' }, hair);
+    s('path', { d: 'M41 50 Q50 58 59 50 L56 62 Q50 66 44 62 Z', fill: '#D8D8D2', stroke: ink, 'stroke-width': '2' });
+    lantern(22, 56, true);
+    s('path', { d: 'M80 90 L80 38', stroke: '#8A6414', 'stroke-width': '4', 'stroke-linecap': 'round' });
+    s('circle', { cx: '80', cy: '31', r: '8', fill: 'rgba(242,193,78,.16)', stroke: '#F2C14E', 'stroke-width': '2.8' });
+    s('path', { d: 'M80 25 L80 37 M74 31 L86 31', stroke: '#F2C14E', 'stroke-width': '2.2' });
+  }
+  if (detail) {
+    s('path', { d: 'M38 58 Q50 63 62 58 M39 78 Q50 82 61 78', fill: 'none', stroke: 'rgba(245,245,242,.35)', 'stroke-width': '1.3', 'stroke-dasharray': '2.5 2.5' });
   }
 }
-function buildSeabornFigure(g     , type        )       {
-  const skin = '#2E7F8F'; const dark = '#164E5E'; const pale = '#9FD8DE';
-  const tentacle = (x        , flip        )       => {
-    const tg = svgEl('g', { class: 'fig-tentacle' }, g);
-    svgEl('path', { d: 'M' + x + ' 74 Q' + (x + 10 * flip) + ' 84 ' + (x + 4 * flip) + ' 92 Q' + (x - 2 * flip) + ' 96 ' + (x - 6 * flip) + ' 90',
-      fill: 'none', stroke: dark, 'stroke-width': '5', 'stroke-linecap': 'round' }, tg);
+function buildSeabornFigure(g     , type        , uid        , detail         )       {
+  const s = figPainter(g);
+  const skin = 'url(#' + uid + 'sea)';
+  const dark = '#164E5E'; const pale = '#9FD8DE'; const ink = '#0B303C';
+  const tentacle = (x        , flip        , len = 1)       => {
+    const tg = s('g', { class: 'fig-tentacle' });
+    const tipX = x + 2 * flip; const tipY = 88 + 6 * len;
+    s('path', { d: 'M' + x + ' 70 Q' + (x + 13 * flip) + ' 80 ' + (x + 7 * flip) + ' ' + (tipY - 4) + ' Q' + tipX + ' ' + (tipY + 3) + ' ' + (x - 7 * flip) + ' ' + (tipY - 5),
+      fill: 'none', stroke: dark, 'stroke-width': '7', 'stroke-linecap': 'round' }, tg);
+    s('path', { d: 'M' + x + ' 70 Q' + (x + 13 * flip) + ' 80 ' + (x + 7 * flip) + ' ' + (tipY - 4),
+      fill: 'none', stroke: '#57B7C4', 'stroke-width': '2.4', 'stroke-linecap': 'round' }, tg);
+    for (let i = 0; i < 3; i++) {
+      s('circle', { cx: String(x + (8 - i * 3) * flip), cy: String(79 + i * 5), r: String(2 - i * 0.35), fill: '#D9F4F1', stroke: dark, 'stroke-width': '1' }, tg);
+    }
   };
-  const eyes = (y = 42)       => {
-    svgEl('circle', { cx: '44', cy: String(y), r: '2.4', fill: '#EAFBFC' }, g);
-    svgEl('circle', { cx: '56', cy: String(y), r: '2.4', fill: '#EAFBFC' }, g);
+  const eyes = (y = 48, glow = '#EAFBFC')       => {
+    for (const cx of [43, 57]) {
+      const eye = s('g', { class: 'fig-eye fig-eye-sea' });
+      s('ellipse', { cx: String(cx), cy: String(y), rx: '4', ry: '5', fill: glow, stroke: ink, 'stroke-width': '1.8' }, eye);
+      s('ellipse', { cx: String(cx), cy: String(y + .5), rx: '1.7', ry: '3', fill: '#0B303C' }, eye);
+      s('circle', { cx: String(cx + 1.2), cy: String(y - 1.8), r: '.9', fill: '#FFFFFF' }, eye);
+      s('circle', { cx: String(cx - 1), cy: String(y + 2.2), r: '.5', fill: 'rgba(255,255,255,.78)' }, eye);
+      s('path', { d: 'M' + (cx - 4.6) + ' ' + (y - 5.6) + ' Q' + cx + ' ' + (y - 8) + ' ' + (cx + 4.6) + ' ' + (y - 5.6), class: 'fig-brow', fill: 'none', stroke: ink, 'stroke-width': '2.4', 'stroke-linecap': 'round' }, eye);
+    }
+  };
+  const mouth = (y = 60)       => {
+    s('path', { d: 'M43 ' + y + ' Q50 ' + (y + 4) + ' 57 ' + y + ' L54 ' + (y + 4) + ' L51 ' + y + ' L48 ' + (y + 4) + ' L45 ' + y + ' Z', fill: '#0B303C', stroke: ink, 'stroke-width': '1.4', 'stroke-linejoin': 'round' });
+    s('path', { d: 'M45 ' + y + ' L47 ' + (y + 3) + ' L49 ' + y + ' M52 ' + y + ' L54 ' + (y + 3) + ' L56 ' + y, fill: '#EAFBFC' });
+  };
+  const scales = (rows          )       => {
+    for (const y of rows) {
+      s('path', { d: 'M36 ' + y + ' Q43 ' + (y + 5) + ' 50 ' + y + ' Q57 ' + (y + 5) + ' 64 ' + y, fill: 'none', stroke: 'rgba(217,244,241,.55)', 'stroke-width': '1.7' });
+      s('path', { d: 'M40 ' + (y + 4) + ' Q50 ' + (y + 9) + ' 60 ' + (y + 4), fill: 'none', stroke: 'rgba(11,48,60,.45)', 'stroke-width': '1.5' });
+    }
+  };
+  const glowDots = (pts                    )       => {
+    for (const [x, y] of pts) s('circle', { cx: String(x), cy: String(y), r: '2', fill: '#BFF3F5', class: 'fig-glowdot' });
+  };
+  const fin = (d        , ribs        )       => {
+    const fg = s('g', { class: 'fig-fin' });
+    s('path', { d, fill: 'rgba(87,183,196,.72)', stroke: dark, 'stroke-width': '2.4', 'stroke-linejoin': 'round' }, fg);
+    s('path', { d: ribs, fill: 'none', stroke: 'rgba(217,244,241,.75)', 'stroke-width': '1.5' }, fg);
   };
   if (type === 'pawn') {
-    svgEl('path', { d: 'M32 84 Q28 48 50 44 Q72 48 68 84 Q50 90 32 84 Z', fill: skin, stroke: dark, 'stroke-width': '2' }, g);
-    svgEl('path', { d: 'M50 44 Q46 30 36 28 Q46 24 52 34 Q58 24 66 28 Q56 32 54 44 Z', fill: pale }, g);
-    eyes(60); tentacle(34, -1); tentacle(66, 1);
+    s('path', { d: 'M31 86 Q26 44 50 40 Q74 44 69 86 Q50 93 31 86 Z', fill: skin, stroke: ink, 'stroke-width': '2.8', 'stroke-linejoin': 'round' });
+    s('path', { d: 'M50 40 Q58 44 62 58 Q60 76 52 88 Q64 82 68 70 Q70 48 50 40 Z', fill: 'rgba(11,48,60,.25)' });
+    fin('M50 42 Q44 24 30 20 Q42 30 44 42 Z', 'M47 40 Q40 30 34 25');
+    fin('M52 42 Q58 24 70 22 Q60 31 58 42 Z', 'M55 40 Q62 31 67 27');
+    eyes(56); mouth(66); scales([72, 79]); glowDots([[36, 64], [64, 64], [50, 84]]);
+    tentacle(34, -1); tentacle(66, 1);
   } else if (type === 'knight') {
-    svgEl('path', { d: 'M34 86 Q30 50 50 44 Q70 50 66 86 Q50 92 34 86 Z', fill: dark, stroke: '#0B303C', 'stroke-width': '2' }, g);
-    svgEl('path', { d: 'M50 44 Q40 18 22 16 Q38 30 40 46 Z M50 44 Q60 18 78 16 Q62 30 60 46 Z', fill: skin, stroke: dark, 'stroke-width': '2' }, g);
-    eyes(58);
-    svgEl('path', { d: 'M66 62 L86 50 M66 70 L88 66', stroke: pale, 'stroke-width': '4', 'stroke-linecap': 'round' }, g);
-    tentacle(34, -1);
+    fin('M48 46 Q36 14 16 10 Q34 28 38 48 Z', 'M44 42 Q32 26 22 17 M46 45 Q36 32 28 24');
+    fin('M52 46 Q64 14 84 10 Q66 28 62 48 Z', 'M56 42 Q68 26 78 17 M54 45 Q64 32 72 24');
+    s('path', { d: 'M33 87 Q29 48 50 42 Q71 48 67 87 Q50 93 33 87 Z', fill: dark, stroke: ink, 'stroke-width': '2.8', 'stroke-linejoin': 'round' });
+    s('path', { d: 'M38 58 Q50 50 62 58 L59 82 Q50 87 41 82 Z', fill: skin, opacity: '.75' });
+    eyes(56); mouth(66); scales([72]);
+    const claw = s('g', { class: 'fig-weapon' });
+    s('path', { d: 'M65 62 Q78 56 88 46 M66 70 Q80 68 90 62', fill: 'none', stroke: pale, 'stroke-width': '5', 'stroke-linecap': 'round' }, claw);
+    s('path', { d: 'M88 46 L92 40 M90 62 L95 58', stroke: '#EAFBFC', 'stroke-width': '3.4', 'stroke-linecap': 'round' }, claw);
+    glowDots([[38, 76], [62, 78]]); tentacle(34, -1);
   } else if (type === 'bishop') {
-    svgEl('path', { d: 'M32 86 Q30 40 50 34 Q70 40 68 86 Q50 92 32 86 Z', fill: dark, stroke: '#0B303C', 'stroke-width': '2' }, g);
-    svgEl('path', { d: 'M36 44 Q50 26 64 44 Q58 36 50 38 Q42 36 36 44 Z', fill: '#0E323C' }, g);
-    eyes(50);
-    tentacle(42, -1); tentacle(50, 1); tentacle(58, -1);
-    svgEl('path', { d: 'M76 88 L76 44', stroke: pale, 'stroke-width': '3' }, g);
-    svgEl('circle', { cx: '76', cy: '38', r: '6', fill: 'none', stroke: pale, 'stroke-width': '2.5' }, g);
+    s('path', { d: 'M31 87 Q28 38 50 31 Q72 38 69 87 Q50 93 31 87 Z', fill: dark, stroke: ink, 'stroke-width': '2.8', 'stroke-linejoin': 'round' });
+    s('path', { d: 'M34 46 Q50 24 66 46 Q59 35 50 37 Q41 35 34 46 Z', fill: '#0E323C', stroke: pale, 'stroke-width': '1.8' });
+    s('path', { d: 'M40 38 Q50 30 60 38', fill: 'none', stroke: pale, 'stroke-width': '1.6', 'stroke-dasharray': '3 2.4' });
+    eyes(52, '#BFF3F5'); mouth(62); scales([70, 78]);
+    s('path', { d: 'M78 90 L78 42', stroke: pale, 'stroke-width': '3.6', 'stroke-linecap': 'round' });
+    s('circle', { cx: '78', cy: '35', r: '7.5', fill: 'rgba(127,212,242,.22)', stroke: pale, 'stroke-width': '2.6' });
+    s('circle', { cx: '78', cy: '35', r: '3', fill: '#EAFBFC', class: 'fig-glowdot' });
+    tentacle(40, -1); tentacle(50, 1, .8); tentacle(60, -1);
   } else if (type === 'rook') {
-    svgEl('path', { d: 'M26 88 L30 52 L42 38 L62 38 L74 54 L76 88 Q50 94 26 88 Z', fill: '#3D5A63', stroke: '#0B303C', 'stroke-width': '2' }, g);
-    svgEl('path', { d: 'M34 60 Q50 50 68 60 M36 74 Q50 65 66 74', fill: 'none', stroke: pale, 'stroke-width': '2.5' }, g);
-    svgEl('path', { d: 'M42 38 L46 24 L54 24 L58 38 Z', fill: skin, stroke: dark, 'stroke-width': '2' }, g);
-    eyes(48); tentacle(30, -1); tentacle(70, 1);
+    s('path', { d: 'M24 89 L29 50 L41 35 L61 35 L73 52 L77 89 Q50 95 24 89 Z', fill: 'url(#' + uid + 'shell)', stroke: ink, 'stroke-width': '2.8', 'stroke-linejoin': 'round' });
+    s('path', { d: 'M30 58 Q50 47 72 58 M32 72 Q50 62 70 72 M36 84 Q50 77 66 84', fill: 'none', stroke: pale, 'stroke-width': '2.4' });
+    s('path', { d: 'M41 35 L45 20 L55 20 L60 35 Z', fill: skin, stroke: ink, 'stroke-width': '2.4', 'stroke-linejoin': 'round' });
+    s('path', { d: 'M45 27 L56 27 M50 20 L50 35', stroke: dark, 'stroke-width': '1.6' });
+    for (const [x, y, r] of [[34, 64, 3], [66, 64, 2.4], [58, 80, 2.8], [40, 80, 2]]                              ) {
+      s('circle', { cx: String(x), cy: String(y), r: String(r), fill: '#D9F4F1', stroke: ink, 'stroke-width': '1.2' });
+      s('circle', { cx: String(x), cy: String(y), r: String(r * .42), fill: dark });
+    }
+    eyes(47); mouth(56); glowDots([[50, 66]]);
+    tentacle(29, -1); tentacle(71, 1);
   } else if (type === 'queen') {
-    svgEl('path', { d: 'M32 86 Q28 46 50 40 Q72 46 68 86 Q50 92 32 86 Z', fill: skin, stroke: dark, 'stroke-width': '2' }, g);
-    svgEl('path', { d: 'M34 42 Q28 18 14 14 Q30 28 38 40 Z M66 42 Q72 18 86 14 Q70 28 62 40 Z M50 38 Q50 14 40 8 Q54 12 56 34 Z', fill: pale, stroke: dark, 'stroke-width': '1.5' }, g);
-    eyes(56);
-    svgEl('ellipse', { cx: '50', cy: '74', rx: '10', ry: '12', fill: '#D9F4F1', stroke: dark, 'stroke-width': '2' }, g);
+    fin('M36 44 Q26 14 8 8 Q28 24 38 42 Z', 'M34 40 Q24 24 14 15');
+    fin('M64 44 Q74 14 92 8 Q72 24 62 42 Z', 'M66 40 Q76 24 86 15');
+    fin('M50 40 Q50 12 38 4 Q56 10 57 36 Z', 'M50 34 Q48 20 43 11');
+    s('path', { d: 'M31 87 Q27 44 50 38 Q73 44 69 87 Q50 93 31 87 Z', fill: skin, stroke: ink, 'stroke-width': '2.8', 'stroke-linejoin': 'round' });
+    s('path', { d: 'M58 42 Q68 52 64 74 Q60 84 52 88 Q64 72 58 42 Z', fill: 'rgba(11,48,60,.24)' });
+    eyes(54); mouth(64);
+    for (const [x, y, r] of [[42, 76, 6], [52, 79, 7], [60, 74, 5], [47, 85, 5]]                              ) {
+      s('ellipse', { cx: String(x), cy: String(y), rx: String(r), ry: String(r + 2), fill: '#D9F4F1', stroke: dark, 'stroke-width': '1.8' });
+      s('circle', { cx: String(x - 1.5), cy: String(y - 2), r: '1.6', fill: '#FFFFFF' });
+    }
+    glowDots([[35, 62], [65, 62], [50, 44]]);
     tentacle(32, -1); tentacle(68, 1);
-  } else { // king: deep-sea heart
-    svgEl('path', { d: 'M28 88 Q22 44 50 38 Q78 44 72 88 Q50 94 28 88 Z', fill: dark, stroke: '#0B303C', 'stroke-width': '2' }, g);
-    svgEl('path', { d: 'M30 52 Q50 40 70 52 M32 68 Q50 57 68 68', fill: 'none', stroke: skin, 'stroke-width': '3' }, g);
-    svgEl('circle', { cx: '50', cy: '58', r: '13', fill: '#7FD4F2', stroke: '#EAFBFC', 'stroke-width': '2.5' }, g);
-    svgEl('circle', { cx: '50', cy: '58', r: '5', fill: '#0E323C' }, g);
-    svgEl('path', { d: 'M38 40 Q34 20 22 16 Q36 28 42 38 Z M62 40 Q66 20 78 16 Q64 28 58 38 Z', fill: skin }, g);
-    tentacle(30, -1); tentacle(70, 1);
+  } else {
+    fin('M38 42 Q30 16 16 12 Q34 26 42 40 Z', 'M37 38 Q28 25 21 18');
+    fin('M62 42 Q70 16 84 12 Q66 26 58 40 Z', 'M63 38 Q72 25 79 18');
+    s('path', { d: 'M26 89 Q20 42 50 35 Q80 42 74 89 Q50 95 26 89 Z', fill: dark, stroke: ink, 'stroke-width': '2.8', 'stroke-linejoin': 'round' });
+    s('path', { d: 'M29 53 Q50 40 71 53 M31 70 Q50 58 69 70 M36 83 Q50 75 64 83', fill: 'none', stroke: '#57B7C4', 'stroke-width': '2.6' });
+    s('circle', { cx: '50', cy: '60', r: '16', fill: 'none', stroke: 'rgba(159,216,222,.65)', 'stroke-width': '2', 'stroke-dasharray': '4 3', class: 'fig-core-ring' });
+    s('circle', { cx: '50', cy: '60', r: '12.5', fill: 'url(#' + uid + 'core)', stroke: '#EAFBFC', 'stroke-width': '2.6', class: 'fig-core' });
+    s('ellipse', { cx: '50', cy: '60', rx: '4.6', ry: '7', fill: '#0E323C' });
+    s('circle', { cx: '46', cy: '53', r: '2.6', fill: '#FFFFFF' });
+    s('path', { d: 'M38 48 Q44 54 42 60 M62 48 Q56 54 58 60 M42 72 Q47 67 50 68 Q53 67 58 72', fill: 'none', stroke: '#BFF3F5', 'stroke-width': '1.7' });
+    glowDots([[33, 62], [67, 62], [50, 40]]);
+    tentacle(29, -1); tentacle(71, 1);
   }
+  if (detail) scales([86]);
+}
+
+// ---------- character art (webp portraits + Irene video, graceful fallback) ----------
+function artFigure(side      , type        , trait = 'brave', cls = 'art-figure')      {
+  const wrap = document.createElement('span');
+  wrap.className = cls + ' art-' + side + '-' + type;
+  const fallback = document.createElement('span');
+  fallback.className = 'art-fallback';
+  fallback.appendChild(buildFigure(side, type, trait, true));
+  wrap.appendChild(fallback);
+  const img = document.createElement('img');
+  img.className = 'art-img';
+  img.setAttribute('src', './' + ART_PATHS[side + '-' + type]);
+  img.setAttribute('alt', '');
+  img.setAttribute('loading', 'lazy');
+  img.setAttribute('decoding', 'async');
+  img.addEventListener('load', () => { wrap.classList.add('art-loaded'); });
+  img.addEventListener('error', () => { wrap.classList.add('art-missing'); img.remove?.(); });
+  wrap.appendChild(img);
+  return wrap;
+}
+function ireneVideo(cls        , kind                 = 'idle')      {
+  const wrap = document.createElement('span');
+  wrap.className = cls + ' irene-video-wrap';
+  const fallback = document.createElement('span');
+  fallback.className = 'art-fallback';
+  fallback.appendChild(buildFigure('tribunal', 'queen', 'brave', true));
+  wrap.appendChild(fallback);
+  const img = document.createElement('img');
+  img.className = 'art-img irene-poster';
+  img.setAttribute('src', './' + ART_VIDEO.poster);
+  img.setAttribute('alt', '艾麗妮');
+  img.setAttribute('loading', 'lazy');
+  img.setAttribute('decoding', 'async');
+  img.addEventListener('load', () => { wrap.classList.add('art-loaded'); });
+  img.addEventListener('error', () => { wrap.classList.add('art-missing'); });
+  wrap.appendChild(img);
+  const video = document.createElement('video')       ;
+  video.className = 'irene-video';
+  video.setAttribute('src', './' + ART_VIDEO[kind]);
+  video.setAttribute('poster', './' + ART_VIDEO.poster);
+  video.setAttribute('muted', '');
+  video.setAttribute('loop', '');
+  video.setAttribute('playsinline', '');
+  video.setAttribute('preload', 'metadata');
+  video.muted = true; video.loop = true; video.playsInline = true;
+  video.addEventListener('canplay', () => {
+    wrap.classList.add('video-ready');
+    if (settings.anim && !settings.reduced && typeof video.play === 'function') {
+      const p = video.play(); if (p && typeof p.catch === 'function') p.catch(() => { /* poster stays */ });
+    }
+  });
+  video.addEventListener('error', () => { wrap.classList.add('video-missing'); });
+  wrap.appendChild(video);
+  return wrap;
+}
+
+
+let selectedArtKey = '';
+function renderSelectedArt()       {
+  const host = el('selected-art');
+  if (!host) return;
+  const piece = selected ? getPiece(state, selected) : null;
+  const key = piece ? piece.side + '-' + piece.type + '-' + piece.trait : 'opening-irene';
+  if (key === selectedArtKey && host.children.length) return;
+  selectedArtKey = key;
+  host.innerHTML = '';
+  const scene = document.createElement('div');
+  scene.className = 'selected-art-scene depth-scene' + (piece ? ' has-piece' : ' opening');
+  if (!piece) scene.appendChild(ireneVideo('selected-video', 'idle'));
+  else if (piece.side === 'tribunal' && piece.type === 'queen') scene.appendChild(ireneVideo('selected-video', 'idle'));
+  else scene.appendChild(artFigure(piece.side, piece.type, piece.trait, 'art-figure selected-figure'));
+  const caption = document.createElement('div');
+  caption.className = 'selected-art-caption';
+  caption.textContent = piece
+    ? sideLabel(piece.side) + PIECE_NAMES[piece.side][piece.type] + '｜' + TRAIT_NAMES[piece.trait]
+    : '艾麗妮待命｜選一顆棋子，立繪會滑入';
+  scene.appendChild(caption);
+  host.appendChild(scene);
+}
+// Whole-game 2.5D parallax: pointer / device tilt / slow auto drift.
+// Only CSS variables move; layers use transform/opacity. Off with ambience,
+// animation toggle, reduced motion, or weak hardware.
+let parallaxStarted = false;
+function startParallax()       {
+  if (parallaxStarted || typeof window.addEventListener !== 'function') return;
+  parallaxStarted = true;
+  let tx = 0; let ty = 0; let cx = 0; let cy = 0; let raf = 0;
+  const apply = ()       => {
+    raf = 0;
+    if (!settings.ambience || !settings.anim || settings.reduced) {
+      document.body.style.setProperty('--px', '0');
+      document.body.style.setProperty('--py', '0');
+      return;
+    }
+    cx += (tx - cx) * 0.06; cy += (ty - cy) * 0.06;
+    document.body.style.setProperty('--px', cx.toFixed(3));
+    document.body.style.setProperty('--py', cy.toFixed(3));
+    if (Math.abs(tx - cx) > 0.002 || Math.abs(ty - cy) > 0.002) raf = window.requestAnimationFrame(apply);
+  };
+  const kick = ()       => { if (!raf && typeof window.requestAnimationFrame === 'function') raf = window.requestAnimationFrame(apply); };
+  window.addEventListener('pointermove', (e              ) => {
+    tx = ((e.clientX / Math.max(1, window.innerWidth)) - 0.5) * 2;
+    ty = ((e.clientY / Math.max(1, window.innerHeight)) - 0.5) * 2;
+    kick();
+  }, { passive: true });
+  window.addEventListener('deviceorientation', (e                        ) => {
+    if (e.gamma === null || e.beta === null) return;
+    tx = Math.max(-1, Math.min(1, e.gamma / 28));
+    ty = Math.max(-1, Math.min(1, (e.beta - 42) / 32));
+    kick();
+  }, { passive: true });
+  // Slow auto drift so the scene lives even without input (touch devices).
+  if (typeof window.setInterval === 'function') {
+    window.setInterval(() => {
+      if (document.hidden || !settings.ambience || !settings.anim || settings.reduced) return;
+      const t = Date.now() / 9000;
+      tx = Math.sin(t) * 0.35; ty = Math.cos(t * 0.8) * 0.22;
+      kick();
+    }, 2400);
+  }
+  kick();
+}
+function syncArtVideos()       {
+  const videos = typeof document.querySelectorAll === 'function' ? document.querySelectorAll('video.irene-video, video.hero-video') : [];
+  videos.forEach((video     ) => {
+    try {
+      const want = settings.anim && !settings.reduced ? 'play' : 'pause';
+      if (video.dataset.artState === want) return;
+      video.dataset.artState = want;
+      if (want === 'play') { const p = video.play?.(); if (p?.catch) p.catch(() => { video.dataset.artState = ''; }); }
+      else video.pause?.();
+    } catch { /* poster fallback remains */ }
+  });
 }
 
 // ---------- voice: original JP lines, mp3 -> speechSynthesis -> subtitle ----------
@@ -3267,6 +4455,8 @@ function detectShieldBreak()       {
     if (before === true && p.alive && !p.shield) {
       playVoice('breakShield');
       playSound('skill');
+      setFx(p.x, p.y, 'shieldbreak', p.side === 'tribunal' ? 'seaborn' : 'tribunal');
+      screenFx('shieldbreak');
     }
     shieldPrev[p.side] = p.shield;
   }
@@ -3283,6 +4473,7 @@ function updateTideBanner()       {
   else if (!isOver() && state.round === late - 1) text = '滿潮決戰預告：下一回合護盾消散。';
   else if (!isOver() && state.round >= late) text = '滿潮決戰：護盾已消散，擊破核心分勝負。';
   banner.className = text ? 'show' : '';
+  if (text && state.round >= late) screenFx('tide-surge');
   banner.textContent = text;
   if (text && tideVoiceRound !== state.round && state.round >= late - 2) {
     tideVoiceRound = state.round;
@@ -3332,20 +4523,41 @@ function renderSettlement()       {
   const panel = el('settlement');
   const body = el('settlement-body');
   if (!panel || !body) return;
-  if (!isOver() || replayData) { panel.className = 'panel'; return; }
+  if (!isOver() || replayData) {
+    panel.className = 'panel';
+    settlementRenderKey = '';
+    return;
+  }
   panel.className = 'panel show';
-  body.innerHTML = '';
   const won = effectiveWinner() === mySide;
+  const key = JSON.stringify([
+    mode, gameId, seq, effectiveWinner(), endReasonText || state.endReason,
+    state.round, onlinePlayers, currentStageId, spectating,
+    state.pieces.filter((q) => q.alive).length, terrainCounts(state), state.resources,
+  ]);
+  screenFx(won && !spectating ? 'win-rain' : effectiveWinner() === 'seaborn' ? 'lose-flood' : effectiveWinner() ? 'win-rain' : 'draw-tide');
+  if (key === settlementRenderKey && body.children.length) return;
+  settlementRenderKey = key;
+  body.innerHTML = '';
   const title = document.createElement('div');
   title.className = 'task-title';
   title.textContent = effectiveWinner()
-    ? (won ? '勝利 — 提燈未熄' : '敗北 — 深海暫勝') + '（' + (endReasonText || state.endReason || '') + '）'
-    : '和局 — 潮汐退去';
+    ? (spectating
+      ? sideLabel(effectiveWinner()        ) + '勝利'
+      : won ? '勝利 — 提燈未熄' : '敗北 — 深海暫勝') +
+      '（' + (endReasonText || state.endReason || '') + '｜第 ' + state.round + ' 回合）'
+    : '和局 — 潮汐退去（第 ' + state.round + ' 回合）';
   body.appendChild(title);
+  const versus = document.createElement('div');
+  versus.className = 'settlement-versus depth-scene';
+  versus.appendChild(onlinePlayerCard('tribunal', 'settlement'));
+  versus.appendChild(onlineVsMark(mode === 'online' && roomCode ? 'ROOM ' + roomCode : 'RESULT'));
+  versus.appendChild(onlinePlayerCard('seaborn', 'settlement'));
+  body.appendChild(versus);
   if (currentStageId) {
     const stars = computeStars();
     const starEl = document.createElement('div');
-    starEl.className = 'settlement-stars';
+    starEl.className = 'settlement-stars star-burst';
     starEl.setAttribute('aria-label', '三星結算：' + stars + ' 星');
     for (let i = 1; i <= 3; i++) {
       const s = document.createElement('span');
@@ -3365,8 +4577,12 @@ function renderSettlement()       {
   const again = document.createElement('button');
   again.setAttribute('type', 'button');
   again.className = 'btn-primary';
-  again.textContent = '再來一局';
-  again.addEventListener('click', () => { el('restart')?.dispatchEvent(new Event('click')); });
+  again.textContent = mode === 'online' ? (spectating ? '回連線大廳' : '開新房間再戰') : '再來一局';
+  again.addEventListener('click', () => {
+    if (mode === 'online' && !spectating) el('room-create')?.dispatchEvent(new Event('click'));
+    else if (mode === 'online') { message = '已回到連線大廳，可開房、加入、配對或觀戰。'; render(); }
+    else el('restart')?.dispatchEvent(new Event('click'));
+  });
   row.appendChild(again);
   if (currentStageId) {
     const idx = CAMPAIGN.findIndex((c) => c.id === currentStageId);
@@ -3538,7 +4754,7 @@ function renderFiles()       {
       card.dataset.fileId = id;
       const slot = document.createElement('span');
       slot.className = 'fig-slot';
-      slot.appendChild(buildFigure(side, type));
+      slot.appendChild(buildFigure(side, type, 'brave', true));
       card.appendChild(slot);
       const name = document.createElement('span');
       name.className = 'f-name';
@@ -3568,7 +4784,7 @@ function renderFileDetail()       {
   const figBox = document.createElement('div');
   figBox.className = 'file-detail-fig';
   if (!isUnlocked && figBox.style) figBox.style.filter = 'grayscale(1) brightness(.5)';
-  figBox.appendChild(buildFigure(side, type));
+  figBox.appendChild(artFigure(side, type, 'brave', 'art-figure file-art'));
   host.appendChild(figBox);
   const dl = document.createElement('dl');
   dl.className = 'kv';
@@ -3635,6 +4851,10 @@ function renderChapter()       {
     idx.className = 'node-idx num';
     idx.textContent = String(i + 1).padStart(2, '0');
     node.appendChild(idx);
+    const terrainArt = document.createElement('span');
+    terrainArt.className = 'node-terrain node-terrain-' + (i % 4);
+    terrainArt.setAttribute('aria-hidden', 'true');
+    node.appendChild(terrainArt);
     const main = document.createElement('span');
     main.className = 'task-main';
     const title = document.createElement('span');
@@ -3902,49 +5122,141 @@ function startAmbience()       {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   ambienceStarted = true;
-                                                                              
+                                                                                             
+                                                                         
   let motes         = [];
+  let sparkles            = [];
+  let ambienceDpr = 1;
+  let ambienceW = 800;
+  let ambienceH = 600;
   const resize = ()       => {
-    canvas.width = window.innerWidth || 800;
-    canvas.height = window.innerHeight || 600;
-    motes = Array.from({ length: 38 }, () => ({
-      x: Math.random() * canvas.width, y: Math.random() * canvas.height,
-      r: 0.8 + Math.random() * 1.9, v: 0.12 + Math.random() * 0.3, drift: Math.random() * 6.28,
+    ambienceW = window.innerWidth || 800;
+    ambienceH = window.innerHeight || 600;
+    ambienceDpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+    canvas.width = Math.round(ambienceW * ambienceDpr);
+    canvas.height = Math.round(ambienceH * ambienceDpr);
+    canvas.style.width = ambienceW + 'px';
+    canvas.style.height = ambienceH + 'px';
+    const areaScale = Math.min(1.6, Math.max(0.55, ambienceW * ambienceH / 900000));
+    motes = Array.from({ length: Math.round(118 * areaScale) }, () => {
+      const depth = Math.random();
+      return {
+        x: Math.random() * ambienceW, y: Math.random() * ambienceH,
+        r: 0.55 + depth * 2.3, v: 0.07 + depth * 0.34,
+        drift: Math.random() * 6.28, depth,
+      };
+    });
+    sparkles = Array.from({ length: Math.round(72 * areaScale) }, () => ({
+      x: Math.random() * ambienceW,
+      y: ambienceH * (0.58 + Math.random() * 0.4),
+      phase: Math.random() * 6.28, size: 2 + Math.random() * 7,
     }));
   };
   resize();
   if (typeof window.addEventListener === 'function') window.addEventListener('resize', resize);
   let t = 0;
-  const frame = ()       => {
+  let lastFrame = 0;
+  const frame = (now = 0)       => {
     window.requestAnimationFrame(frame);
     if (!settings.ambience || settings.reduced || !settings.anim) return;
     if (typeof document !== 'undefined' && document.hidden) return;
+    // Phone protection: if frames are consistently slow, draw every other
+    // frame's worth of motion instead of piling up work.
+    if (lastFrame && now - lastFrame > 42 && Math.floor(now / 16) % 2 === 0) return;
+    lastFrame = now;
     t += 0.016;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    // Fog bands drifting sideways.
-    ctx.fillStyle = 'rgba(184,184,178,0.045)';
-    for (let i = 0; i < 3; i++) {
-      const y = canvas.height * (0.22 + i * 0.24) + Math.sin(t * 0.3 + i) * 12;
-      ctx.fillRect(0, y, canvas.width, 46);
+    ctx.setTransform(ambienceDpr, 0, 0, ambienceDpr, 0, 0);
+    ctx.clearRect(0, 0, ambienceW, ambienceH);
+    const lush = fxLevel() === 'high';
+    // Distant coast: horizon glow, tribunal tower windows, lighthouse beam.
+    const horizon = ambienceH * 0.62;
+    const skyGlow = ctx.createLinearGradient(0, 0, 0, horizon);
+    skyGlow.addColorStop(0, 'rgba(159,216,222,0.035)');
+    skyGlow.addColorStop(0.72, 'rgba(242,193,78,0.045)');
+    skyGlow.addColorStop(1, 'rgba(30,110,126,0.10)');
+    ctx.fillStyle = skyGlow;
+    ctx.fillRect(0, 0, ambienceW, horizon);
+    ctx.fillStyle = 'rgba(10,14,15,0.34)';
+    for (let i = 0; i < (lush ? 7 : 4); i++) {
+      const x = ambienceW * (0.04 + i * 0.145);
+      const towerH = 54 + ((i * 37) % 72);
+      ctx.fillRect(x, horizon - towerH, 26 + (i % 3) * 9, towerH);
+      ctx.fillStyle = 'rgba(255,233,168,0.34)';
+      for (let wy = horizon - towerH + 12; wy < horizon - 10; wy += 17) {
+        if ((Math.floor(wy) + i) % 3 !== 0) ctx.fillRect(x + 6 + (i % 2) * 8, wy, 3, 4);
+      }
+      ctx.fillStyle = 'rgba(10,14,15,0.34)';
     }
-    // Lantern motes rising.
+    const lampX = ambienceW * 0.86;
+    const lampY = horizon - 118;
+    ctx.fillStyle = 'rgba(10,14,15,0.52)';
+    ctx.beginPath();
+    ctx.moveTo(lampX - 13, horizon); ctx.lineTo(lampX - 6, lampY);
+    ctx.lineTo(lampX + 7, lampY); ctx.lineTo(lampX + 15, horizon); ctx.closePath(); ctx.fill();
+    const beamAngle = Math.sin(t * 0.22) * 0.38 - 0.12;
+    ctx.save();
+    ctx.translate(lampX, lampY + 4);
+    ctx.rotate(beamAngle);
+    const beam = ctx.createLinearGradient(0, 0, -ambienceW * 0.42, 0);
+    beam.addColorStop(0, 'rgba(255,246,216,0.20)');
+    beam.addColorStop(1, 'rgba(255,246,216,0)');
+    ctx.fillStyle = beam;
+    ctx.beginPath();
+    ctx.moveTo(0, 0); ctx.lineTo(-ambienceW * 0.42, -34); ctx.lineTo(-ambienceW * 0.42, 34);
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
+    ctx.beginPath(); ctx.arc(lampX, lampY + 4, 5, 0, 6.29);
+    ctx.fillStyle = 'rgba(255,246,216,0.82)'; ctx.fill();
+    // Fog bands at three depths.
+    for (let i = 0; i < (lush ? 5 : 3); i++) {
+      const y = ambienceH * (0.16 + i * 0.17) + Math.sin(t * (0.22 + i * 0.05) + i) * (8 + i * 3);
+      ctx.fillStyle = 'rgba(184,184,178,' + (0.028 + i * 0.009) + ')';
+      ctx.fillRect(-30, y, ambienceW + 60, 34 + i * 13);
+    }
+    // Lantern motes / sea foam motes in depth layers.
     for (const mote of motes) {
+      if (!lush && mote.depth < 0.42) continue;
       mote.y -= mote.v;
-      mote.x += Math.sin(t + mote.drift) * 0.25;
-      if (mote.y < -4) { mote.y = canvas.height + 4; mote.x = Math.random() * canvas.width; }
+      mote.x += Math.sin(t * (0.7 + mote.depth) + mote.drift) * (0.12 + mote.depth * 0.28);
+      if (mote.y < -5) { mote.y = ambienceH + 5; mote.x = Math.random() * ambienceW; }
+      const seaSide = mote.x > ambienceW * 0.58;
       ctx.beginPath();
       ctx.arc(mote.x, mote.y, mote.r, 0, 6.29);
-      ctx.fillStyle = 'rgba(242,193,78,0.55)';
+      ctx.fillStyle = seaSide
+        ? 'rgba(159,216,222,' + (0.16 + mote.depth * 0.34) + ')'
+        : 'rgba(242,193,78,' + (0.20 + mote.depth * 0.42) + ')';
       ctx.fill();
+      if (lush && mote.depth > 0.82) {
+        ctx.beginPath(); ctx.arc(mote.x, mote.y, mote.r * 2.7, 0, 6.29);
+        ctx.fillStyle = seaSide ? 'rgba(127,212,242,0.055)' : 'rgba(242,193,78,0.065)';
+        ctx.fill();
+      }
     }
-    // Bottom wave lines.
-    ctx.strokeStyle = 'rgba(47,212,196,0.20)';
-    ctx.lineWidth = 1.5;
-    for (let row = 0; row < 2; row++) {
+    // Sea surface sparkles below the horizon.
+    ctx.lineWidth = 1.2;
+    for (const sparkle of sparkles) {
+      const alpha = 0.08 + 0.22 * (0.5 + 0.5 * Math.sin(t * 1.7 + sparkle.phase));
+      ctx.strokeStyle = 'rgba(191,243,245,' + alpha + ')';
       ctx.beginPath();
-      const baseY = canvas.height - 26 - row * 16;
-      for (let x = 0; x <= canvas.width; x += 18) {
-        const y = baseY + Math.sin(x * 0.02 + t * (1.1 + row * 0.4)) * 4;
+      ctx.moveTo(sparkle.x - sparkle.size, sparkle.y);
+      ctx.lineTo(sparkle.x + sparkle.size, sparkle.y + Math.sin(t + sparkle.phase) * 1.6);
+      ctx.stroke();
+    }
+    // Foreground reef silhouettes + layered wave lines.
+    ctx.fillStyle = 'rgba(8,12,13,0.42)';
+    ctx.beginPath();
+    ctx.moveTo(0, ambienceH);
+    for (let x = 0; x <= ambienceW; x += 46) {
+      ctx.lineTo(x, ambienceH - 18 - Math.abs(Math.sin(x * 0.018 + 1.4)) * 34);
+    }
+    ctx.lineTo(ambienceW, ambienceH); ctx.closePath(); ctx.fill();
+    for (let row = 0; row < (lush ? 4 : 2); row++) {
+      ctx.beginPath();
+      ctx.strokeStyle = 'rgba(47,212,196,' + (0.22 - row * 0.035) + ')';
+      ctx.lineWidth = 1.6 - row * 0.18;
+      const baseY = ambienceH - 22 - row * 17;
+      for (let x = 0; x <= ambienceW; x += 14) {
+        const y = baseY + Math.sin(x * 0.02 + t * (1.05 + row * 0.38)) * (3.4 + row);
         if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
       }
       ctx.stroke();
@@ -4037,7 +5349,7 @@ function wireShell()       {
   });
   el('home-online')?.addEventListener('click', () => {
     showView('game');
-    message = backendReady ? '連線房間在下方「雲端與連線」面板。' : '後台尚未連接，目前離線單人；連上後台後可開房與配對。';
+    message = backendReady ? '連線大廳在下方「雲端與連線」面板：開房、加入、快速配對或觀戰。' : '後台尚未連接，目前離線單人；連上後台後可開房與配對。';
     render();
   });
   el('signin-claim')?.addEventListener('click', () => void claimSignin());
@@ -4051,6 +5363,7 @@ function wireShell()       {
   el('draw-decline')?.addEventListener('click', async () => {
     try {
       const data = await api('POST', '/api/rooms/' + roomCode + '/draw-decline', {});
+      adoptRoom(data.room);
       drawOfferBy = null;
       message = '已拒絕求和，對局繼續。';
       if (data.game) adoptGame(data.game); else render();
@@ -4086,6 +5399,11 @@ function wireShell()       {
   bindToggle('set-view25', (on) => { settings.view25 = on; settings.userViewChoice = true; });
   bindToggle('set-ambience', (on) => { settings.ambience = on; });
   bindToggle('set-reduced', (on) => { settings.reduced = on; });
+  el('set-fx-level')?.addEventListener('change', () => {
+    const sel = el('set-fx-level')                     ;
+    settings.fxLevel = sel.value; settings.fxUserChoice = true;
+    saveShellSettings(); applySettingsUI(); render();
+  });
   bindToggle('set-anim2', (on) => { settings.anim = on; });
   bindToggle('set-hints2', (on) => { settings.hints = on; });
   bindToggle('set-lines2', (on) => { settings.lines = on; });
@@ -4119,7 +5437,15 @@ renderShell();
 showView('home');
 say('start');
 render();
-startAmbience();
+startAmbience(); startParallax(); syncArtVideos();
+if (typeof window.setInterval === 'function') {
+  window.setInterval(() => {
+    if (document.hidden || mode !== 'online') return;
+    updateOnlineClock();
+    renderOnlineStatus();
+    renderConn();
+  }, 1000);
+}
 void initOnline();
 if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
   navigator.serviceWorker.register('./sw.js').catch(() => undefined);

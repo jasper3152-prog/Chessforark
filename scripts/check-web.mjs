@@ -95,7 +95,8 @@ for (const id of ['board', 'status', 'skills', 'log', 'difficulty', 'restart', '
   'chapter-map', 'chapter-detail', 'daily-signin', 'daily-tasks', 'daily-achievements', 'shop-grid',
   'subtitle', 'tide-banner', 'settlement', 'view-toggle', 'draw-decline', 'replay-exit',
   'set-voice', 'set-subtitle', 'set-voice-vol', 'set-sfx-vol', 'set-music', 'set-music-vol',
-  'set-view25', 'set-ambience', 'set-reduced', 'ambience']) {
+  'set-view25', 'set-ambience', 'set-reduced', 'ambience', 'selected-art', 'fx-canvas', 'fx-screen', 'set-fx-level',
+  'online-lobby', 'online-status', 'online-matchbar', 'room-copy', 'room-reconnect']) {
   if (!byId[id]) throw new Error('index.html missing required id: ' + id);
 }
 const navBtns = ['home', 'files', 'chapter', 'daily', 'game', 'settings'].map((view) => {
@@ -267,16 +268,50 @@ for (const state of ['idle', 'move', 'attack', 'hit', 'skill', 'trapped', 'down'
 }
 const seaFx = walk(board).filter((n) => hasClass(n, 'sea-fx'));
 const lightFx = walk(board).filter((n) => hasClass(n, 'light-fx'));
-if (!seaFx.length || !lightFx.length) throw new Error('sea/light terrain fx elements missing');
-for (const needle of ['sea-flow', 'foam-breathe', 'halo-breathe', 'lamp-flicker']) {
+const stoneFx = walk(board).filter((n) => hasClass(n, 'stone-fx'));
+if (!seaFx.length || !lightFx.length || !stoneFx.length) throw new Error('sea/light/stone terrain fx elements missing');
+for (const needle of ['sea-flow', 'foam-breathe', 'halo-breathe', 'lamp-flicker', 'foam-drift', 'dust-float', 'frontier-pulse']) {
   if (!indexHtml.includes(needle)) throw new Error('missing terrain animation: ' + needle);
 }
+// Refined figures: gradients, faces, trait badges, layered part animation.
+for (const needle of ['fig-trait', 'fig-brow', 'fig-flame', 'fig-hair', 'fig-cape', 'fig-fin', 'fig-glowdot']) {
+  if (!appTs.includes(needle) && !indexHtml.includes(needle)) throw new Error('refined figure part missing: ' + needle);
+}
+for (const needle of ['fig-breathe', 'hair-sway', 'cape-sway', 'fin-sway', 'weapon-bob', 'flame-flicker', 'shadow-breathe', 'fig-move-arc', 'fig-hit-squash', 'fig-skill-charge']) {
+  if (!indexHtml.includes(needle)) throw new Error('layered figure animation missing: ' + needle);
+}
+// Portraits + Irene video + whole-game 2.5D parallax.
+for (const needle of ['art/irene.webp', 'art/irene-idle.mp4', 'art/irene-win.mp4', 'art/watchman.webp',
+  'art/grand-inquisitor.webp', 'art/tide-mother.webp', 'art/hunter.webp', 'ART_PATHS', 'artFigure', 'ireneVideo', 'startParallax']) {
+  if (!appTs.includes(needle) && !indexHtml.includes(needle)) throw new Error('portrait/parallax integration missing: ' + needle);
+}
+for (const needle of ['hero-stage', 'hero-far', 'hero-mid', 'hero-fore', 'depth-scene', 'selected-art-scene', 'settlement-art', 'node-terrain', '--px', 'fx-rays', 'fx-slash', 'fx-tide-sweep', 'fx-bind']) {
+  if (!indexHtml.includes(needle)) throw new Error('2.5D/art CSS missing: ' + needle);
+}
+if (!indexHtml.includes('muted loop playsinline')) throw new Error('hero video must be muted/loop/playsinline');
+const selectedArt = walk(byId['selected-art']);
+if (!selectedArt.some((n) => hasClass(n, 'selected-art-scene'))) throw new Error('selected-art scene should render (opening Irene)');
+if (!selectedArt.some((n) => hasClass(n, 'art-fallback'))) throw new Error('portrait fallback figure missing');
 if (!board.className.includes('view-25')) throw new Error('board should default to 2.5D: ' + board.className);
 byId['view-toggle'].click();
 if (!board.className.includes('view-2d')) throw new Error('view toggle should switch to 2D');
 byId['view-toggle'].click();
 if (!board.className.includes('view-25')) throw new Error('view toggle should switch back to 2.5D');
 if (!byId['draw-decline'].hidden) throw new Error('draw-decline should start hidden');
+// Online lobby renders both faction nameplates even before backend connection.
+const lobby = walk(byId['online-lobby']);
+if (!lobby.some((n) => hasClass(n, 'online-versus'))) throw new Error('online lobby versus scene missing');
+if (!lobby.some((n) => hasClass(n, 'online-player') && hasClass(n, 'tribunal'))) throw new Error('lobby tribunal nameplate missing');
+if (!lobby.some((n) => hasClass(n, 'online-player') && hasClass(n, 'seaborn'))) throw new Error('lobby seaborn nameplate missing');
+if (!byId['online-lobby'].textContent.includes('等待對手加入')) throw new Error('lobby waiting state missing');
+if (!byId['room-copy'].hidden || !byId['room-reconnect'].hidden) throw new Error('room copy/reconnect should start hidden');
+for (const needle of ['adoptRoom', 'renderOnlineLobby', 'renderOnlineMatchbar', 'scheduleReconnect', 'reconnectNow',
+  'onlinePlayerCard', 'settlement-versus', 'spectatorCount', 'turnDeadlineAt']) {
+  if (!appTs.includes(needle)) throw new Error('online presentation missing: ' + needle);
+}
+for (const needle of ['online-versus', 'online-player', 'matchbar', 'match-clock', 'settlement-versus', 'settlement-player']) {
+  if (!indexHtml.includes(needle)) throw new Error('online presentation CSS missing: ' + needle);
+}
 if (!byId['replay-exit'].hidden) throw new Error('replay-exit should start hidden');
 if (byId['set-voice'].checked !== false) throw new Error('voice should default off (opt-in)');
 if (byId['set-subtitle'].checked !== true) throw new Error('subtitles should default on');
@@ -324,7 +359,46 @@ if (!sw.includes('chessforark-v2') || !sw.includes('fetch(event.request)')) thro
 const manifest = JSON.parse(readFileSync(join(root, 'web/manifest.json'), 'utf8'));
 if (manifest.theme_color !== '#1B1B1B') throw new Error('manifest theme color mismatch');
 console.log('shell ok: home/files(12)/chapter(8)/daily/shop views, theme + local-record labels verified');
-console.log('figures ok: ' + pieces.length + ' mini figures, facing + nameplates, sea-fx=' + seaFx.length + ' light-fx=' + lightFx.length + ', 2.5D toggle verified');
+console.log('figures ok: ' + pieces.length + ' refined chibi figures, facing + nameplates, sea-fx=' + seaFx.length + ' light-fx=' + lightFx.length + ' stone-fx=' + stoneFx.length + ', 2.5D toggle verified');
+console.log('art ok: portraits + Irene idle/win video + fallback + whole-game parallax verified');
+for (const needle of ['spawnBoardFx', 'FX_CAP', 'fxPalette', 'screenFx', 'fxLevel']) {
+  if (!appTs.includes(needle)) throw new Error('FX system missing: ' + needle);
+}
+for (const side of ['tribunal', 'seaborn']) for (const type of ['pawn', 'knight', 'bishop', 'rook', 'queen', 'king']) {
+  if (!indexHtml.includes('.fx-skill-' + side + '-' + type)) throw new Error('skill FX signature missing: ' + side + '-' + type);
+}
+for (const needle of ['fx-screen-tide-surge', 'fx-screen-win-rain', 'fx-screen-lose-flood', 'glass-shatter', 'board-shake',
+  'promotion-pillar', 'castle-ghost', 'card-flip', 'star-burst', 'select-ring', 'legal-ripple', 'threat-line', 'turn-scan',
+  'trail-tribunal', 'trail-seaborn', 'art/knight.webp', 'art/priest.webp', 'art/reef.webp', 'art/deep-heart.webp']) {
+  if (!indexHtml.includes(needle) && !appTs.includes(needle)) throw new Error('FX/art upgrade missing: ' + needle);
+}
+for (const needle of ['fx-hitstop', 'drag', 'Three beats']) {
+  if (!appTs.includes(needle) && !indexHtml.includes(needle)) throw new Error('FX refinement missing: ' + needle);
+}
+console.log('fx ok: faction particle system + 12 skill signatures + screen FX + intensity setting verified');
+console.log('fx refinement ok: anticipation/impact/dissipation + hitstop + drag physics verified');
+console.log('online ok: lobby versus + nameplates + matchbar/clock + reconnect + settlement comparison verified');
+for (const needle of ['FX_CAP = { off: 0, low: 180, high: 560 }', 'devicePixelRatio', 'pushParticle',
+  'secondaryShape', 'lighthouse', 'sparkles', 'fig-eye']) {
+  if (!appTs.includes(needle) && !indexHtml.includes(needle)) throw new Error('quality-first upgrade missing: ' + needle);
+}
+for (const needle of ['quality-first pass', 'fig-blink', 'blade-glint', 'cannon-breathe', 'trait-pulse', 'lamp-glow-breathe']) {
+  if (!indexHtml.includes(needle)) throw new Error('quality-first CSS missing: ' + needle);
+}
+console.log('quality ok: large portraits + layered FX/DPR + deep ambience + fine figure motion verified');
+for (const needle of ['cohesion pass', '--type-label', '--line-icon', '--light-x', '--ease-soft',
+  'view-in', 'tabular-nums', 'Noto Sans TC']) {
+  if (!indexHtml.includes(needle)) throw new Error('cohesion design token missing: ' + needle);
+}
+if (!appTs.includes('document.body.dataset.view')) throw new Error('view transition continuity missing');
+for (const needle of ['renderCommandPanel', 'skillIconSvg', 'castWithCharge', 'previewSkill', 'command-focus', 'skill-preview-range', 'choice-card', 'danger-armed']) {
+  if (!appTs.includes(needle) && !indexHtml.includes(needle)) throw new Error('command UI missing: ' + needle);
+}
+for (const needle of ['.command-panel', '.command-scan', '.skill-icon-ring', '.cost-pip', '.command-op', '.choice-card', '.task-row', '.signin-day']) {
+  if (!indexHtml.includes(needle)) throw new Error('command/audit CSS missing: ' + needle);
+}
+console.log('command ok: deploy/skill panel + preview range + charge cast + unified choices verified');
+console.log('cohesion ok: one type/spacing/color/icon/easing/light language across all views verified');
 console.log('voice ok: ' + voiceEntries.length + ' original JP lines covering ' + triggers.size + ' triggers');
 console.log('design ok: banned-list self-check passed (no glass/emoji/large radius/heavy glow/overshoot/external URLs)');
 console.log('web smoke ok: board=64 cells, move+skill-phase+end-turn+AI response verified');

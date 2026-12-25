@@ -193,6 +193,14 @@ test('online room: join, ready, websocket play, illegal step rejected', async ()
     const hostView = await host.waitFor((m) => m.type === 'room' && m.game);
     assert.equal(hostView.game.yourSide, 'tribunal');
     assert.equal(hostView.room.presence.host, true);
+    assert.equal(hostView.room.players.host.side, 'tribunal');
+    assert.equal(hostView.room.players.guest.side, 'seaborn');
+    assert.equal(typeof hostView.room.players.host.displayName, 'string');
+    assert.equal(typeof hostView.room.players.guest.rating, 'number');
+    assert.equal(hostView.room.players.host.id, undefined, 'nameplate must not expose user id');
+    assert.equal(hostView.room.spectatorCount, 0);
+    assert.equal(hostView.game.players.tribunal.displayName, hostView.room.players.host.displayName);
+    assert.equal(hostView.game.players.seaborn.displayName, hostView.room.players.guest.displayName);
     // Guest tries to move on tribunal turn -> rejected over WS.
     guestWs.send({ type: 'event', gameId: game.id, seq: 0, event: firstMove(game.state) });
     const err = await guestWs.waitFor((m) => m.type === 'error');
