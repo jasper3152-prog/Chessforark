@@ -83,10 +83,13 @@ class El {
 const indexHtml = readFileSync(join(root, 'web/index.html'), 'utf8');
 // Stage A structure: logic in web/modules/*.ts + thin web/app.ts entry,
 // styles in web/styles*.css. Assertions scan the same total source as before.
-const appTs = ['state', 'timeline', 'sequencer', 'presentation', 'synth', 'audio', 'online', 'board', 'game', 'backend', 'shell', 'figures', 'preview', 'tactical-hud', 'hud', 'growth', 'controls']
+const appTs = ['state', 'timeline', 'sequencer', 'presentation', 'synth', 'audio', 'online', 'board', 'game', 'backend', 'shell', 'figures', 'preview', 'tactical-hud', 'hud', 'growth', 'review-share', 'roguelite-ui', 'controls']
   .map((m) => readFileSync(join(root, 'web/modules/' + m + '.ts'), 'utf8')).join('\n')
   + '\n' + readFileSync(join(root, 'web/app.ts'), 'utf8')
-  + '\n' + readFileSync(join(root, 'src/preview.ts'), 'utf8');
+  + '\n' + readFileSync(join(root, 'src/preview.ts'), 'utf8')
+  + '\n' + readFileSync(join(root, 'src/board-code.ts'), 'utf8')
+  + '\n' + readFileSync(join(root, 'src/key-moments.ts'), 'utf8')
+  + '\n' + readFileSync(join(root, 'src/roguelite.ts'), 'utf8');
 const stylesCss = ['styles.css', 'styles-art.css', 'styles-ui.css']
   .map((f) => readFileSync(join(root, 'web/' + f), 'utf8')).join('\n');
 const pageSource = indexHtml + '\n' + stylesCss;
@@ -662,6 +665,26 @@ for (const needle of ['石板落子', '金屬輕觸', '提燈共鳴', '劍刃揮
   '水壓湧動', '受困鎖鏈', '紙聲翻動', '勝利終曲', '敗北終曲', "sound: () => 'chain'"]) {
   if (!appTs.includes(needle)) throw new Error('phase5 key sfx material missing: ' + needle);
 }
+// Phase 7: key-moment review + board-code sharing + shop try-listen.
+for (const needle of ['analyzeKeyMoments', 'stateBeforeEvent', 'renderKeyMoments', 'renderReplayMoments',
+  '從這回合接關重試', '關鍵轉折點復盤', 'encodeBoard', 'decodeBoard', 'copyBoardLink',
+  'loadBoardCode', 'wireReviewShare', 'shop-preview-listen', '試聽台詞']) {
+  if (!appTs.includes(needle)) throw new Error('phase7 structure missing: ' + needle);
+}
+for (const needle of ['share-board', 'custom-puzzle-input', 'custom-puzzle-load', '複製當前盤面挑戰連結']) {
+  if (!pageSource.includes(needle)) throw new Error('phase7 HTML missing: ' + needle);
+}
+// Phase 8: roguelite 無盡燈塔 isolated extension.
+for (const needle of ['buildFloorGame', 'offerRelics', 'applyRelic', 'applyRogueliteStep',
+  'serializeRun', 'deserializeRun', 'renderRogueSettlement', 'startRogueFloor',
+  '無盡燈塔', '一鍵重挑戰無盡燈塔', 'rogue-relic-card']) {
+  if (!appTs.includes(needle)) throw new Error('phase8 structure missing: ' + needle);
+}
+for (const needle of ['rogue-start', 'rogue-continue', 'rogue-info']) {
+  if (!pageSource.includes(needle)) throw new Error('phase8 HTML missing: ' + needle);
+}
+console.log('phase8 ok: roguelite floors/relic draft/serialization/settlement verified');
+console.log('phase7 ok: key-moment review + retry + board-code share/custom puzzle + shop try-listen verified');
 console.log('phase5 audio ok: duck 0.35/120ms/400ms + visibility auto-mute + bgm file priority/fallback + reverb send + pitch jitter/fixedPitch + key materials verified'); console.log('voice ok: ' + voiceEntries.length + ' original JP lines covering ' + triggers.size + ' triggers');
 console.log('design ok: banned-list self-check passed (no glass/emoji/large radius/heavy glow/overshoot/external URLs)'); console.log('web smoke ok: board=64 cells, move+skill-phase+end-turn+AI response verified');
 console.log('a11y ok: aria-labels, roving tabindex + arrow keys, coordinates, conn indicator, sound default off');

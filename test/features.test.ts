@@ -732,3 +732,128 @@ test('phase 6 evaluate: trapped on enemy territory costs extra, antisymmetric', 
     assert.ok(Math.abs(sum) < 1e-6, 'antisymmetric under personality weights: ' + sum);
   }
 });
+
+// ---------- Phase 7: board codes + key moments ----------
+import { decodeBoard, encodeBoard } from '../src/board-code.ts';
+import { analyzeKeyMoments, stateBeforeEvent } from '../src/key-moments.ts';
+
+test('phase7 board code round-trips pieces terrain resources round goal', () => {
+  const s = createGame('hard', { setup: {
+    pieces: [
+      { side: 'tribunal', type: 'king', x: 4, y: 7, shield: true },
+      { side: 'tribunal', type: 'queen', x: 3, y: 5, trait: 'swift', cooldown: 2, marked: true },
+      { side: 'seaborn', type: 'king', x: 4, y: 0, shield: false },
+      { side: 'seaborn', type: 'knight', x: 2, y: 2, trait: 'keen' },
+    ],
+    terrainCells: [{ x: 3, y: 4, terrain: 'sea' }, { x: 5, y: 4, terrain: 'light' }],
+    resources: { tribunal: 4, seaborn: 1 }, round: 9, turn: 'seaborn',
+  } });
+  const code = encodeBoard(s, 4);
+  assert.match(code, /^CF1\.[0-9a-z.]+\.[0-9a-z]{6}$/);
+  const decoded = decodeBoard(code);
+  assert.ok(decoded);
+  assert.equal(decoded.goalRounds, 4);
+  assert.equal(decoded.state.round, 9);
+  assert.equal(decoded.state.turn, 'seaborn');
+  assert.deepEqual(decoded.state.resources, { tribunal: 4, seaborn: 1 });
+  assert.equal(decoded.state.terrain[4][3], 'sea');
+  assert.equal(decoded.state.terrain[4][5], 'light');
+  const queen = decoded.state.pieces.find((p) => p.type === 'queen');
+  assert.equal(queen?.x, 3); assert.equal(queen?.trait, 'swift');
+  assert.equal(queen?.cooldown, 2); assert.equal(queen?.marked, true);
+  assert.equal(encodeBoard(decoded.state, 4), code, 'deterministic re-encode');
+});
+
+test('phase7 board decoder rejects hostile and damaged codes without throwing', () => {
+  const good = encodeBoard(createGame('normal'));
+  const bad: unknown[] = [
+    '', null, undefined, 42, {}, 'CF1.', 'hello',
+    good.slice(0, -1) + (good.endsWith('0') ? '1' : '0'), // checksum damage
+    good.replace('CF1', 'CF2'),
+    'CF1.' + 'a'.repeat(700) + '.aaaaaa', // overlong
+    'CF1.' + '<script>alert(1)</script>' + '.aaaaaa',
+    good + 'extra',
+  ];
+  for (const code of bad) assert.equal(decodeBoard(code), null, String(code).slice(0, 40));
+});
+
+test('phase7 key moments find swings and rebuild pre-event state', () => {
+  const initial = createGame('hard', { setup: { pieces: [
+    { side: 'tribunal', type: 'king', x: 4, y: 7 },
+    { side: 'tribunal', type: 'queen', x: 3, y: 3 },
+    { side: 'tribunal', type: 'pawn', x: 0, y: 6 },
+    { side: 'seaborn', type: 'king', x: 4, y: 0, shield: false },
+    { side: 'seaborn', type: 'rook', x: 3, y: 0 },
+  ], resources: { tribunal: 3, seaborn: 2 } } });
+  const queen = initial.pieces.find((p) => p.type === 'queen')!;
+  const events = [
+    { kind: 'move', pieceId: queen.id, toX: 3, toY: 0 } as const, // captures rook: big swing
+    { kind: 'endTurn' } as const,
+  ];
+  const moments = analyzeKeyMoments(initial, [...events], 'tribunal');
+  assert.ok(moments.length >= 1);
+  assert.equal(moments[0].kind, 'best');
+  assert.ok(moments[0].delta > 0);
+  const before = stateBeforeEvent(initial, [...events], moments[0].eventIndex);
+  assert.ok(before.pieces.some((p) => p.alive && p.type === 'rook'), 'retry starts before capture');
+  assert.deepEqual(analyzeKeyMoments(initial, [], 'tribunal'), []);
+});
+
+// ---------- Phase 8: roguelite 無盡燈塔 (isolated extension) ----------
+import {
+  applyRelic, applyRogueliteStep, buildFloorGame, clearFloor, deserializeRun,
+  endRun, isEliteFloor, newRun, offerRelics, runSchool, serializeRun,
+} from '../src/roguelite.ts';
+
+test('phase8 floor progression, elite floors and relic draft are deterministic', () => {
+  let run = newRun(12345);
+  assert.equal(run.floor, 1);
+  const offer1 = offerRelics(run).map((r) => r.id);
+  assert.equal(offer1.length, 3);
+  assert.deepEqual(offerRelics(run).map((r) => r.id), offer1, 'same seed same offer');
+  run = applyRelic(run, offer1[0]);
+  run = clearFloor(run);
+  assert.equal(run.floor, 2); assert.equal(run.bestFloor, 1);
+  assert.ok(isEliteFloor(3) && isEliteFloor(6) && !isEliteFloor(4));
+  const ended = endRun(run);
+  assert.equal(ended.active, false); assert.equal(ended.bestFloor, 1);
+});
+
+test('phase8 relics transform floor setup without touching standard games', () => {
+  let run = newRun(999);
+  run = applyRelic(run, 'start-lantern');
+  run = applyRelic(run, 'trait-queen-swift');
+  run = applyRelic(run, 'light-push');
+  run = applyRelic(run, 'cooldown-down');
+  run = applyRelic(run, 'card-reset');
+  const floor = buildFloorGame(run);
+  assert.ok(floor.resources.tribunal >= 4, 'start lantern +1');
+  assert.equal(floor.pieces.find((p) => p.side === 'tribunal' && p.type === 'queen')?.trait, 'swift');
+  assert.equal(floor.terrain[5][3], 'light', 'light territory pushed');
+  assert.equal(floor.cardsEnabled, true);
+  // Cooldown clamp + guaranteed card via extension step.
+  const s2 = { ...floor, phase: 'skill' as const, hand: ['lantern-oil', 'mark-order', 'ebb-order'] };
+  s2.pieces = floor.pieces.map((p) => p.side === 'tribunal' && p.type === 'queen' ? { ...p, cooldown: 4 } : p);
+  const stepped = applyRogueliteStep(run, s2);
+  assert.equal(stepped.pieces.find((p) => p.side === 'tribunal' && p.type === 'queen')?.cooldown, 3);
+  assert.equal(stepped.hand[0], 'cooldown-reset');
+  // Standard game regression: untouched by roguelite.
+  const standard = createGame('normal');
+  assert.equal(standard.resources.tribunal, 3);
+  assert.equal(standard.cardsEnabled, false);
+  assert.equal(standard.terrain[5][3], 'normal');
+});
+
+test('phase8 run serialization rebuilds and rejects garbage', () => {
+  let run = newRun(777, 5);
+  run = applyRelic(clearFloor(run), 'light-push');
+  const rebuilt = deserializeRun(serializeRun(run));
+  assert.deepEqual(rebuilt, run);
+  assert.equal(runSchool(run), '燈光鋪地流');
+  for (const bad of ['', 'x', '{}', '{"seed":"a"}', null, 42]) {
+    assert.equal(deserializeRun(bad), null);
+  }
+  const filtered = deserializeRun(JSON.stringify(
+    { seed: 1, floor: 2, bestFloor: 1, relics: ['light-push', 'evil-relic'], active: true }));
+  assert.deepEqual(filtered?.relics, ['light-push']);
+});

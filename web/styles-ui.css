@@ -481,3 +481,16 @@ body.anim .settle-achievement{animation:settle-unlock .6s var(--ease-out) both}
 @media (prefers-reduced-motion:reduce){
   .drag-ghost.drag-return{transition:none}
 }
+
+/* Phase 7 key-moment review + board sharing */
+.key-moments-head { margin-top: 12px; letter-spacing: .12em; }
+.key-moment { border-left: 3px solid var(--accent, #d8a84e); }
+.key-moment.blunder { border-left-color: #c65b4e; }
+.key-moment.best { border-left-color: #d8a84e; }
+
+/* Phase 8 roguelite relic draft */
+.rogue-offer { align-items: stretch; }
+.rogue-relic-card { flex: 1 1 30%; min-height: 72px; text-align: left; }
+@keyframes rogue-flip { from { transform: rotateY(90deg); opacity: 0; } to { transform: rotateY(0); opacity: 1; } }
+.rogue-relic-card.flip-in { animation: rogue-flip .45s ease both; }
+@media (prefers-reduced-motion: reduce) { .rogue-relic-card.flip-in { animation: none; } }

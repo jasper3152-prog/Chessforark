@@ -221,6 +221,7 @@ function submit(event: GameEvent): void {
     else if (event.kind === 'skill') state = applySkill(state, event);
     else if (event.kind === 'card') state = applyCard(state, event);
     else state = applyEndTurn(state);
+    if (rogueActive && rogueRun) state = applyRogueliteStep(rogueRun, state); // Phase 8 extension layer
     if (event.kind === 'move') {
       const mover = getPiece(state, event.pieceId);
       if (mover && willBeTrapped(state, mover)) {
@@ -299,6 +300,7 @@ function adoptGame(game: {
   setPending(false);
   gameId = game.id;
   seq = game.seq;
+  if (game.id !== prevGameId || game.state.log.length === 0) { reviewInitial = cloneState(game.state); reviewMomentsCache = null; }
   state = game.state;
   if (game.yourSide) mySide = game.yourSide;
   if (game.players) onlinePlayers = { tribunal: game.players.tribunal, seaborn: game.players.seaborn };

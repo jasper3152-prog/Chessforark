@@ -2625,6 +2625,398 @@ function buildCardPreview(before           , action            )                
   return pvFinish('card', '判令卡預覽：' + pvDisplayLabel(action.label), lines, diff, rangeCells, focus, head);
 }
 
+// Phase 7 shareable board codes: deterministic, URL-safe, strict whitelist
+// validation. Pure functions; decoding never throws — malformed or hostile
+// input returns null. Format: CF1.<payload>.<checksum>
+// payload = header(10) + terrain(64) + pieces(8 each), all [0-9a-z].
+
+                                                                                                        
+
+const SIDES         = ['tribunal', 'seaborn'];
+const TYPES              = ['pawn', 'knight', 'bishop', 'rook', 'queen', 'king'];
+const TRAITS            = ['brave', 'swift', 'keen', 'guardian'];
+const DIFFS               = ['beginner', 'normal', 'hard', 'challenge'];
+const MAX_CODE_LENGTH = 600;
+const MAX_PIECES_PER_SIDE = 20;
+
+function checksum(payload        )         {
+  let h = 2166136261;
+  for (let i = 0; i < payload.length; i++) {
+    h ^= payload.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36).padStart(6, '0').slice(-6);
+}
+const d2 = (n        )         => String(n).padStart(2, '0');
+
+/** Encode a live board into a short URL-safe challenge code. */
+function encodeBoard(state           , goalRounds = 0)         {
+  const header = [
+    DIFFS.indexOf(state.difficulty),
+    state.turn === 'seaborn' ? 1 : 0,
+    d2(Math.min(48, Math.max(1, state.round))),
+    Math.min(5, Math.max(0, state.resources.tribunal)),
+    Math.min(5, Math.max(0, state.resources.seaborn)),
+    d2(Math.min(48, Math.max(0, goalRounds))),
+    state.cardsEnabled ? 1 : 0,
+  ].join('');
+  let terrain = '';
+  for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
+    terrain += state.terrain[y][x] === 'light' ? 'l' : state.terrain[y][x] === 'sea' ? 's' : '.';
+  }
+  const pieces = state.pieces.filter((p) => p.alive)
+    .sort((a, b) => (a.side + a.type + a.y + a.x).localeCompare(b.side + b.type + b.y + b.x))
+    .map((p) => {
+      const flags = (p.shield ? 1 : 0) | (p.hasMoved ? 2 : 0) | (p.marked ? 4 : 0)
+        | (p.trappedUntil >= 0 ? 8 : 0);
+      return [
+        SIDES.indexOf(p.side), TYPES.indexOf(p.type), p.x, p.y,
+        TRAITS.indexOf(p.trait), flags.toString(16),
+        Math.min(9, Math.max(0, p.cooldown)), Math.min(9, p.evolved),
+      ].join('');
+    }).join('');
+  const payload = header + terrain + pieces;
+  return 'CF1.' + payload + '.' + checksum(payload);
+}
+
+                                                                      
+
+/** Strict whitelist decode. Returns null for anything malformed/hostile. */
+function decodeBoard(code         )                      {
+  try {
+    if (typeof code !== 'string' || code.length > MAX_CODE_LENGTH) return null;
+    const m = /^CF1\.([0-9a-z.]{74,560})\.([0-9a-z]{6})$/.exec(code.trim());
+    if (!m) return null;
+    const payload = m[1];
+    if (checksum(payload) !== m[2]) return null;
+    const num = (s        )         => (/^[0-9]+$/.test(s) ? Number(s) : NaN);
+    const diffIdx = num(payload[0]);
+    const turnIdx = num(payload[1]);
+    const round = num(payload.slice(2, 4));
+    const resT = num(payload[4]);
+    const resS = num(payload[5]);
+    const goal = num(payload.slice(6, 8));
+    const cards = num(payload[8]);
+    if (!(diffIdx >= 0 && diffIdx < 4) || !(turnIdx === 0 || turnIdx === 1)) return null;
+    if (!(round >= 1 && round <= 48) || !(resT >= 0 && resT <= 5) || !(resS >= 0 && resS <= 5)) return null;
+    if (!(goal >= 0 && goal <= 48) || !(cards === 0 || cards === 1)) return null;
+    const terrainStr = payload.slice(9, 73);
+    if (!/^[ls.]{64}$/.test(terrainStr)) return null;
+    const pieceStr = payload.slice(73);
+    if (pieceStr.length === 0 || pieceStr.length % 8 !== 0) return null;
+    const setupPieces               = [];
+    const occupied = new Set        ();
+    const counts                       = { tribunal: 0, seaborn: 0 };
+    const kings                       = { tribunal: 0, seaborn: 0 };
+    const evolved           = [];
+    for (let i = 0; i < pieceStr.length; i += 8) {
+      const c = pieceStr.slice(i, i + 8);
+      const sideIdx = num(c[0]); const typeIdx = num(c[1]);
+      const x = num(c[2]); const y = num(c[3]); const traitIdx = num(c[4]);
+      const flags = /^[0-9a-f]$/.test(c[5]) ? parseInt(c[5], 16) : NaN;
+      const cooldown = num(c[6]); const evo = num(c[7]);
+      if (!(sideIdx === 0 || sideIdx === 1) || !(typeIdx >= 0 && typeIdx < 6)) return null;
+      if (!(x >= 0 && x < 8) || !(y >= 0 && y < 8) || !(traitIdx >= 0 && traitIdx < 4)) return null;
+      if (!(flags >= 0 && flags <= 15) || !(cooldown >= 0 && cooldown <= 9) || !(evo >= 0 && evo <= 9)) return null;
+      const key = x + ',' + y;
+      if (occupied.has(key)) return null;
+      occupied.add(key);
+      const side = SIDES[sideIdx];
+      counts[side]++;
+      if (counts[side] > MAX_PIECES_PER_SIDE) return null;
+      if (TYPES[typeIdx] === 'king') kings[side]++;
+      setupPieces.push({
+        side, type: TYPES[typeIdx], x, y, trait: TRAITS[traitIdx],
+        shield: !!(flags & 1), hasMoved: !!(flags & 2), marked: !!(flags & 4),
+        trapped: !!(flags & 8), cooldown,
+      });
+      evolved.push(evo);
+    }
+    if (kings.tribunal !== 1 || kings.seaborn !== 1) return null;
+    const terrainRows           = [];
+    for (let y = 0; y < 8; y++) {
+      terrainRows.push(terrainStr.slice(y * 8, y * 8 + 8).replace(/l/g, 'L').replace(/s/g, 'S'));
+    }
+    const state = createGame(DIFFS[diffIdx], {
+      cards: cards === 1,
+      setup: {
+        pieces: setupPieces, terrainRows, round,
+        turn: SIDES[turnIdx], resources: { tribunal: resT, seaborn: resS },
+      },
+    });
+    // Restore exact shield/evolved (createGame dissolves shields in late game;
+    // a shared puzzle must reproduce the encoded board faithfully).
+    state.pieces.forEach((p, i) => {
+      p.shield = !!setupPieces[i].shield;
+      p.evolved = evolved[i];
+    });
+    return { state, goalRounds: goal };
+  } catch {
+    return null;
+  }
+}
+
+// Phase 7 post-game key-moment review: rebuild every state from the event
+// stream (event sourcing) and score swings with the AI's light evaluate().
+// Pure frontend-side analysis — zero backend load, never mutates the game.
+
+                                                              
+
+
+                            
+                                                                     
+                     
+                
+                           
+                                                                             
+                
+                
+ 
+
+/**
+ * Find the 2-3 biggest evaluation swings: my best推進 (神之一手) and the
+ * turning point against me (勝負轉折點). Deterministic; safe on short logs.
+ */
+function analyzeKeyMoments(
+  initial           , events             , mySide      ,
+)              {
+  if (!events.length) return [];
+  const swings              = [];
+  let state = cloneState(initial);
+  let prev = evaluate(state, mySide);
+  for (let i = 0; i < events.length; i++) {
+    const mover = state.turn;
+    const round = state.round;
+    let next           ;
+    try { next = applyEvent(state, events[i]); } catch { break; }
+    const score = evaluate(next, mySide);
+    const delta = score - prev;
+    if (events[i].kind !== 'endTurn' && Math.abs(delta) >= 40) {
+      swings.push({
+        eventIndex: i, round,
+        kind: delta > 0 ? 'best' : 'blunder',
+        delta,
+        label: delta > 0
+          ? (mover === mySide ? '神之一手' : '局勢好轉')
+          : (mover === mySide ? '勝負轉折點' : '對手關鍵一擊'),
+      });
+    }
+    state = next;
+    prev = score;
+  }
+  if (!swings.length) return [];
+  const best = swings.filter((s) => s.delta > 0).sort((a, b) => b.delta - a.delta)[0];
+  const worst = swings.filter((s) => s.delta < 0).sort((a, b) => a.delta - b.delta)[0];
+  const picked = new Map                   ();
+  if (best) picked.set(best.eventIndex, best);
+  if (worst) picked.set(worst.eventIndex, worst);
+  // Third moment: largest remaining swing at least 2 events away from picks.
+  const third = swings
+    .filter((s) => !picked.has(s.eventIndex)
+      && [...picked.keys()].every((k) => Math.abs(k - s.eventIndex) >= 2))
+    .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))[0];
+  if (third && Math.abs(third.delta) >= 120) picked.set(third.eventIndex, third);
+  return [...picked.values()].sort((a, b) => a.eventIndex - b.eventIndex);
+}
+
+/** Rebuild the state just before a key-moment event (for jump / retry). */
+function stateBeforeEvent(
+  initial           , events             , eventIndex        ,
+)            {
+  let state = cloneState(initial);
+  const upto = Math.max(0, Math.min(eventIndex, events.length));
+  for (let i = 0; i < upto; i++) {
+    try { state = applyEvent(state, events[i]); } catch { break; }
+  }
+  return state;
+}
+
+// Phase 8 「無盡燈塔」roguelite extension layer. Strictly isolated: standard
+// createGame()/engine/server behaviour is untouched; relics only transform
+// the setup of a roguelite floor game and clamp cooldowns/hand in the
+// frontend extension layer (open/closed principle).
+
+                                                                             
+
+                           
+                                         
+                                                  
+ 
+const RELICS             = [
+  { id: 'trait-queen-brave', name: '艾麗妮·勇敢', desc: '艾麗妮獲得勇敢特性（第一次受困被抵消）', school: 'irene' },
+  { id: 'trait-queen-swift', name: '艾麗妮·迅捷', desc: '艾麗妮獲得迅捷特性（技能冷卻少 1）', school: 'irene' },
+  { id: 'trait-knight-keen', name: '巡海騎士·敏銳', desc: '巡海騎士獲得敏銳特性（吃子額外得燈火）', school: 'irene' },
+  { id: 'trait-rook-guardian', name: '燈塔守衛·守護', desc: '燈塔守衛獲得守護特性（相鄰友軍免受困）', school: 'light' },
+  { id: 'trait-pawn-brave', name: '守夜人·勇敢', desc: '守夜人獲得勇敢特性', school: 'light' },
+  { id: 'start-lantern', name: '燈油儲備', desc: '每層起始燈火 +1（可疊加）', school: 'general' },
+  { id: 'cooldown-down', name: '提燈熟練', desc: '我方技能冷卻 -1（最低 1，可疊加）', school: 'irene' },
+  { id: 'card-verdict', name: '專屬判令·明光', desc: '每回合手牌保證含「明光判令」強力判令卡', school: 'cards' },
+  { id: 'card-reset', name: '專屬判令·重置', desc: '每回合手牌保證含「冷卻重置」強力判令卡', school: 'cards' },
+  { id: 'light-push', name: '燈塔光域', desc: '開局推進 1 格燈光領地（可疊加格數）', school: 'light' },
+];
+const RELIC_BY_ID = new Map(RELICS.map((r) => [r.id, r]));
+
+                               
+               
+                                                       
+                                                
+                                                              
+                  
+ 
+function newRun(seed        , bestFloor = 0)               {
+  return { seed: seed >>> 0, floor: 1, bestFloor, relics: [], active: true };
+}
+function rng(seed        )               {
+  let h = seed >>> 0;
+  return () => {
+    h = (h * 1664525 + 1013904223) >>> 0;
+    return h / 4294967296;
+  };
+}
+/** Deterministic 3-choice relic offer for clearing `floor`. */
+function offerRelics(run              )             {
+  const rand = rng(run.seed ^ (run.floor * 2654435761));
+  const pool = [...RELICS];
+  const picks             = [];
+  while (picks.length < 3 && pool.length) {
+    picks.push(pool.splice(Math.floor(rand() * pool.length), 1)[0]);
+  }
+  return picks;
+}
+function applyRelic(run              , relicId        )               {
+  if (!RELIC_BY_ID.has(relicId)) return run;
+  return { ...run, relics: [...run.relics, relicId] };
+}
+function clearFloor(run              )               {
+  return { ...run, bestFloor: Math.max(run.bestFloor, run.floor), floor: run.floor + 1 };
+}
+function endRun(run              )               {
+  return { ...run, active: false, bestFloor: Math.max(run.bestFloor, run.floor - 1) };
+}
+function relicCount(run              , id        )         {
+  return run.relics.filter((r) => r === id).length;
+}
+/** Build summary for defeat settlement. */
+function runSchool(run              )         {
+  const counts = { light: 0, irene: 0, cards: 0, general: 0 };
+  for (const id of run.relics) counts[RELIC_BY_ID.get(id)?.school ?? 'general']++;
+  const top = (Object.entries(counts)                      )
+    .sort((a, b) => b[1] - a[1])[0];
+  if (!top || top[1] === 0) return '未成型';
+  return { light: '燈光鋪地流', irene: '艾麗妮速殺流', cards: '判令卡連發流', general: '均衡流' }[top[0]]          ;
+}
+
+const TRAIT_GRANTS                                                      = {
+  'trait-queen-brave': { type: 'queen', trait: 'brave' },
+  'trait-queen-swift': { type: 'queen', trait: 'swift' },
+  'trait-knight-keen': { type: 'knight', trait: 'keen' },
+  'trait-rook-guardian': { type: 'rook', trait: 'guardian' },
+  'trait-pawn-brave': { type: 'pawn', trait: 'brave' },
+};
+function floorDifficulty(floor        )             {
+  return floor <= 2 ? 'beginner' : floor <= 5 ? 'normal' : floor <= 8 ? 'hard' : 'challenge';
+}
+function isEliteFloor(floor        )          { return floor % 3 === 0; }
+
+/**
+ * Build one floor's game purely through createGame setup + extension-layer
+ * state transforms. Enemy affixes scale with floor; every 3rd floor is an
+ * elite boss formation. Standard games never pass through here.
+ */
+function buildFloorGame(run              )            {
+  const floor = run.floor;
+  const cards = relicCount(run, 'card-verdict') + relicCount(run, 'card-reset') > 0;
+  const state = createGame(floorDifficulty(floor), {
+    cards, seed: (run.seed ^ (floor * 40503)) >>> 0,
+  });
+  const next = cloneState(state);
+  // Player relics.
+  next.resources.tribunal = Math.min(5, next.resources.tribunal + relicCount(run, 'start-lantern'));
+  for (const id of run.relics) {
+    const grant = TRAIT_GRANTS[id];
+    if (grant) {
+      for (const p of next.pieces) {
+        if (p.side === 'tribunal' && p.type === grant.type) p.trait = grant.trait;
+      }
+    }
+  }
+  const push = relicCount(run, 'light-push');
+  for (let i = 0; i < push; i++) {
+    // Push light one cell into the midline, centre-out, deterministic.
+    const cells = [3, 4, 2, 5, 1, 6, 0, 7];
+    const x = cells[i % cells.length];
+    const y = 5 - Math.floor(i / cells.length);
+    if (y >= 0) next.terrain[y][x] = 'light';
+  }
+  // Enemy affixes by floor.
+  next.resources.seaborn = Math.min(5, next.resources.seaborn + Math.floor(floor / 3));
+  if (floor >= 4) {
+    // Unit strengthening: seaborn back rank starts evolved/marked-resistant
+    // via evolved counter + guardian traits on rooks.
+    for (const p of next.pieces) {
+      if (p.side === 'seaborn' && (p.type === 'rook' || p.type === 'bishop')) p.trait = 'guardian';
+      if (p.side === 'seaborn' && p.type === 'queen') p.evolved = Math.min(3, Math.floor(floor / 4));
+    }
+  }
+  if (isEliteFloor(floor)) {
+    // Elite boss formation: revive handicapped seaborn pieces + sea push.
+    for (const p of next.pieces) if (p.side === 'seaborn') p.alive = true;
+    for (let x = 0; x < 8; x++) if (next.terrain[2][x] === 'normal') next.terrain[2][x] = 'sea';
+    next.resources.seaborn = Math.min(5, next.resources.seaborn + 1);
+  }
+  return next;
+}
+
+/**
+ * Extension-layer per-step transform (frontend calls after each tribunal
+ * step): cooldown relics clamp cooldowns (min 1), exclusive-card relics
+ * guarantee the card in hand. Returns a new state only when changed.
+ */
+function applyRogueliteStep(run              , state           )            {
+  const cdDown = relicCount(run, 'cooldown-down');
+  const guaranteed = relicCount(run, 'card-reset') > 0 ? 'cooldown-reset'
+    : relicCount(run, 'card-verdict') > 0 ? 'bright-verdict' : null;
+  let changed = false;
+  const next = cloneState(state);
+  if (cdDown > 0) {
+    for (const p of next.pieces) {
+      if (p.side === 'tribunal' && p.cooldown > 1) {
+        const clamped = Math.max(1, p.cooldown - cdDown);
+        if (clamped !== p.cooldown) { p.cooldown = clamped; changed = true; }
+      }
+    }
+  }
+  if (guaranteed && next.cardsEnabled && next.turn === 'tribunal'
+    && next.phase === 'skill' && next.hand.length && !next.hand.includes(guaranteed)) {
+    next.hand = [guaranteed, ...next.hand.slice(1)];
+    changed = true;
+  }
+  return changed ? next : state;
+}
+
+// ---------- serialization (localStorage / settings channel) ----------
+function serializeRun(run              )         {
+  return JSON.stringify(run);
+}
+function deserializeRun(raw         )                      {
+  try {
+    const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!data || typeof data !== 'object') return null;
+    const r = data                           ;
+    if (!Number.isInteger(r.seed) || !Number.isInteger(r.floor)
+      || !Number.isInteger(r.bestFloor) || !Array.isArray(r.relics)) return null;
+    const floor = r.floor          ;
+    if (floor < 1 || floor > 999) return null;
+    const relics = (r.relics             ).filter(
+      (id)               => typeof id === 'string' && RELIC_BY_ID.has(id));
+    return {
+      seed: (r.seed          ) >>> 0, floor,
+      bestFloor: Math.max(0, Math.min(999, r.bestFloor          )),
+      relics, active: r.active !== false,
+    };
+  } catch { return null; }
+}
+
 // web/modules/state.ts — concatenation unit of the web bundle (see scripts/build-web.mjs).
 // Modules share one scope in bundle order; this file is not loaded directly
 // (ES modules would fail under file:// CORS), bundle.js is the artifact.
@@ -2639,6 +3031,12 @@ function buildCardPreview(before           , action            )                
                                                          
 
 
+
+
+
+                                                       
+
+                                                                  
 
 const SYMBOLS                         = {
   'tribunal-pawn': '守', 'tribunal-knight': '騎', 'tribunal-bishop': '審',
@@ -6532,6 +6930,7 @@ function submit(event           )       {
     else if (event.kind === 'skill') state = applySkill(state, event);
     else if (event.kind === 'card') state = applyCard(state, event);
     else state = applyEndTurn(state);
+    if (rogueActive && rogueRun) state = applyRogueliteStep(rogueRun, state); // Phase 8 extension layer
     if (event.kind === 'move') {
       const mover = getPiece(state, event.pieceId);
       if (mover && willBeTrapped(state, mover)) {
@@ -6610,6 +7009,7 @@ function adoptGame(game
   setPending(false);
   gameId = game.id;
   seq = game.seq;
+  if (game.id !== prevGameId || game.state.log.length === 0) { reviewInitial = cloneState(game.state); reviewMomentsCache = null; }
   state = game.state;
   if (game.yourSide) mySide = game.yourSide;
   if (game.players) onlinePlayers = { tribunal: game.players.tribunal, seaborn: game.players.seaborn };
@@ -7184,6 +7584,7 @@ function wireOnlineButtons()       {
       if (exitBtn) exitBtn.hidden = false;
       message = '回放：共 ' + data.events.length + ' 步，用上一步／下一步瀏覽。';
       render();
+      renderReplayMoments();
     } catch (err) { message = '回放載入失敗：' + (err         ).message; render(); }
   });
   const replayStep = (delta        )       => {
@@ -7554,6 +7955,8 @@ function startOfflineGame(next           , stageId                = null)       
   gameId = null; roomCode = null;
   currentStageId = stageId;
   state = next;
+  reviewInitial = cloneState(next); reviewMomentsCache = null;
+  rogueActive = false; // Phase 8: only startRogueFloor re-arms it
   history = [];
   lastFx = null; lastTo = null; selected = null;
   focusPos = { x: 4, y: 6 };
@@ -8774,6 +9177,8 @@ function renderSettlement()       {
     body.appendChild(note);
   }
   renderGrowthSettlement(body);
+  renderKeyMoments(body);
+  renderRogueSettlement(body);
   const row = document.createElement('div');
   row.className = 'controls settle-actions';
   const again = document.createElement('button');
@@ -9696,6 +10101,14 @@ function renderShopPreview()       {
   }
   apply.addEventListener('click', () => void buyOrEquipCosmetic(item));
   host.appendChild(apply);
+  if (item.kind === 'linePack') {
+    const listen = document.createElement('button');
+    listen.setAttribute('type', 'button');
+    listen.className = 'shop-preview-listen';
+    listen.textContent = '試聽台詞';
+    listen.addEventListener('click', () => { say('start'); playVoice('start', true); });
+    host.appendChild(listen);
+  }
   const cancel = document.createElement('button');
   cancel.setAttribute('type', 'button');
   cancel.className = 'shop-preview-cancel';
@@ -9789,6 +10202,276 @@ function renderShop()       {
     }
   }
   renderShopPreview();
+}
+
+// web/modules/review-share.ts — concatenation unit of the web bundle.
+// Phase 7: key-moment review (settlement + replay), board-code sharing,
+// custom puzzle entry. All analysis is frontend-only (zero backend load).
+let reviewInitial                   = null;
+let reviewMomentsCache                                               = null;
+
+function currentKeyMoments()              {
+  if (!reviewInitial) return [];
+  const events = state.log.slice(reviewInitial.log.length);
+  if (events.length < 4) return [];
+  const key = events.length + '|' + state.round + '|' + String(state.winner);
+  if (reviewMomentsCache?.key === key) return reviewMomentsCache.moments;
+  const moments = analyzeKeyMoments(reviewInitial, events, mySide);
+  reviewMomentsCache = { key, moments };
+  return moments;
+}
+function retryFromMoment(moment           )       {
+  if (!reviewInitial) return;
+  const events = state.log.slice(reviewInitial.log.length);
+  const snapshot = stateBeforeEvent(reviewInitial, events, moment.eventIndex);
+  snapshot.winner = null; snapshot.endReason = null;
+  if (snapshot.phase === 'over') snapshot.phase = 'move';
+  startOfflineGame(snapshot);
+  message = '接關重試：第 ' + moment.round + ' 回合「' + moment.label
+    + '」之前。離線練習局，不影響雲端戰績。';
+  render();
+  maybeAi();
+}
+function jumpReplayTo(eventIndex        )       {
+  if (!replayData) return;
+  seqCancelAll();
+  replayData.index = Math.max(0, Math.min(replayData.events.length, eventIndex));
+  state = replay(replayData.difficulty,
+    replayData.events.slice(0, replayData.index), replayData.options         );
+  message = '回放跳轉至第 ' + replayData.index + '/' + replayData.events.length + ' 步。';
+  render();
+}
+function momentRow(moment           , onJump            )              {
+  const row = document.createElement('div');
+  row.className = 'task-row key-moment ' + moment.kind;
+  const main = document.createElement('div');
+  main.className = 'task-main';
+  const title = document.createElement('div');
+  title.className = 'task-title';
+  title.textContent = '第 ' + moment.round + ' 回合 · ' + moment.label;
+  main.appendChild(title);
+  const desc = document.createElement('div');
+  desc.className = 'muted';
+  desc.textContent = '評分波動 ' + (moment.delta > 0 ? '+' : '') + moment.delta
+    + '（第 ' + (moment.eventIndex + 1) + ' 步）';
+  main.appendChild(desc);
+  row.appendChild(main);
+  const jump = document.createElement('button');
+  jump.setAttribute('type', 'button');
+  jump.className = 'key-moment-jump';
+  jump.textContent = '跳轉盤面';
+  jump.addEventListener('click', onJump);
+  row.appendChild(jump);
+  const retry = document.createElement('button');
+  retry.setAttribute('type', 'button');
+  retry.className = 'btn-primary key-moment-retry';
+  retry.textContent = '從這回合接關重試';
+  retry.addEventListener('click', () => retryFromMoment(moment));
+  row.appendChild(retry);
+  return row;
+}
+/** Settlement: key-moment labels with jump + retry (Phase 7). */
+function renderKeyMoments(body             )       {
+  const moments = currentKeyMoments();
+  if (!moments.length) return;
+  const head = document.createElement('div');
+  head.className = 'task-title key-moments-head';
+  head.textContent = '關鍵轉折點復盤';
+  body.appendChild(head);
+  for (const moment of moments) {
+    body.appendChild(momentRow(moment, () => {
+      if (!reviewInitial) return;
+      const events = state.log.slice(reviewInitial.log.length);
+      const snapshot = stateBeforeEvent(reviewInitial, events, moment.eventIndex + 1);
+      replayData = {
+        difficulty: state.difficulty, options: {},
+        events: state.log.slice(reviewInitial.log.length), index: moment.eventIndex + 1,
+      };
+      state = snapshot;
+      spectating = true;
+      const exitBtn = el('replay-exit')                            ;
+      if (exitBtn) exitBtn.hidden = false;
+      message = '復盤跳轉：第 ' + moment.round + ' 回合「' + moment.label + '」。退出回放回到新局。';
+      render();
+    }));
+  }
+}
+/** Replay panel: same labels, click jumps the replay cursor. */
+function renderReplayMoments()       {
+  const info = el('meta-info');
+  if (!info || !replayData) return;
+  const initial = replay(replayData.difficulty, [], replayData.options         );
+  const moments = analyzeKeyMoments(initial, replayData.events, mySide);
+  if (!moments.length) return;
+  reviewInitial = initial;
+  const head = document.createElement('div');
+  head.className = 'task-title key-moments-head';
+  head.textContent = '關鍵轉折點（點擊跳轉）';
+  info.appendChild(head);
+  for (const moment of moments) {
+    info.appendChild(momentRow(moment, () => jumpReplayTo(moment.eventIndex + 1)));
+  }
+}
+// ---------- board-code sharing / custom puzzle ----------
+function boardShareUrl()         {
+  const code = encodeBoard(state);
+  const base = window.location.href.split('?')[0].split('#')[0];
+  return base + '?board=' + code;
+}
+async function copyBoardLink()                {
+  const url = boardShareUrl();
+  try {
+    if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(url);
+    message = '已複製當前盤面挑戰連結：' + url;
+  } catch {
+    message = '盤面挑戰連結（手動複製）：' + url;
+  }
+  render();
+}
+function loadBoardCode(code        )          {
+  const decoded = decodeBoard(code);
+  if (!decoded) {
+    message = '盤面編碼無效或已損壞，未載入。請確認連結完整。';
+    render();
+    return false;
+  }
+  startOfflineGame(decoded.state);
+  message = '自訂殘局載入完成（離線練習，不影響雲端排位）'
+    + (decoded.goalRounds ? '：目標 ' + decoded.goalRounds + ' 回合內分勝負。' : '。')
+    + '選一顆審判庭棋子移動。';
+  render();
+  maybeAi();
+  return true;
+}
+function wireReviewShare()       {
+  el('share-board')?.addEventListener('click', () => void copyBoardLink());
+  el('custom-puzzle-load')?.addEventListener('click', () => {
+    const input = el('custom-puzzle-input')                           ;
+    const raw = (input?.value || '').trim();
+    const code = raw.includes('board=') ? raw.split('board=')[1].split('&')[0] : raw;
+    if (code) loadBoardCode(decodeURIComponent(code));
+  });
+  // Opening a shared link auto-loads the puzzle (validated, offline only).
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('board');
+    if (code) loadBoardCode(code);
+  } catch { /* malformed query: ignore, normal boot */ }
+}
+
+// web/modules/roguelite-ui.ts — concatenation unit of the web bundle.
+// Phase 8 「無盡燈塔」: isolated roguelite UI. Progress persists in
+// localStorage (+ settings object); backend settings whitelist does not
+// accept custom fields, so cloud sync is best-effort via the same channel.
+const ROGUE_KEY = 'chessforark-roguelite-v1';
+let rogueRun                      = null;
+let rogueActive = false;
+let rogueOffer                    = null;
+
+function saveRogue()       {
+  try {
+    if (rogueRun) window.localStorage?.setItem(ROGUE_KEY, serializeRun(rogueRun));
+  } catch { /* private mode */ }
+  (settings                           ).roguelite = rogueRun ? serializeRun(rogueRun) : null;
+  saveShellSettings();
+}
+function loadRogue()       {
+  try {
+    rogueRun = deserializeRun(window.localStorage?.getItem(ROGUE_KEY))
+      || deserializeRun((settings                           ).roguelite);
+  } catch { rogueRun = null; }
+}
+function rogueBadges()         {
+  if (!rogueRun || !rogueRun.relics.length) return '尚無聖物';
+  const counts = new Map                ();
+  for (const id of rogueRun.relics) counts.set(id, (counts.get(id) || 0) + 1);
+  return [...counts.entries()].map(([id, n]) => {
+    const def = RELICS.find((r) => r.id === id);
+    return (def ? def.name : id) + (n > 1 ? ' ×' + n : '');
+  }).join('｜');
+}
+function renderRoguePanel()       {
+  const info = el('rogue-info');
+  if (!info) return;
+  info.textContent = rogueRun
+    ? '無盡燈塔：第 ' + rogueRun.floor + ' 層（最高通關 ' + rogueRun.bestFloor
+      + ' 層）｜流派：' + runSchool(rogueRun) + '｜聖物：' + rogueBadges()
+      + (isEliteFloor(rogueRun.floor) ? '｜本層菁英頭目陣容' : '')
+    : '無盡燈塔：連戰逐層推進，每關三選一聖物強化，戰敗結算。標準對局不受影響。';
+  const cont = el('rogue-continue')                            ;
+  if (cont) cont.disabled = !(rogueRun && rogueRun.active);
+}
+function startRogueFloor()       {
+  if (!rogueRun) return;
+  rogueOffer = null;
+  startOfflineGame(buildFloorGame(rogueRun));
+  rogueActive = true;
+  message = '無盡燈塔第 ' + rogueRun.floor + ' 層'
+    + (isEliteFloor(rogueRun.floor) ? '（菁英頭目）' : '')
+    + '。擊破深海之心過關，三選一聖物。';
+  say('start');
+  render();
+}
+function newRogueRun()       {
+  const best = rogueRun?.bestFloor || 0;
+  rogueRun = newRun((Date.now() % 2147483647) >>> 0, best);
+  saveRogue();
+  startRogueFloor();
+}
+/** Settlement hook: win -> relic draft; lose/draw -> run summary + retry. */
+function renderRogueSettlement(body             )       {
+  if (!rogueActive || !rogueRun) return;
+  const won = effectiveWinner() === mySide;
+  const head = document.createElement('div');
+  head.className = 'task-title rogue-head';
+  if (won) {
+    if (!rogueOffer) {
+      rogueRun = clearFloor(rogueRun);
+      rogueOffer = offerRelics(rogueRun);
+      saveRogue();
+    }
+    head.textContent = '無盡燈塔：通關第 ' + (rogueRun.floor - 1)
+      + ' 層 — 選擇一件聖物（下一層第 ' + rogueRun.floor + ' 層）';
+    body.appendChild(head);
+    const row = document.createElement('div');
+    row.className = 'controls rogue-offer';
+    rogueOffer.forEach((relic, i) => {
+      const card = document.createElement('button');
+      card.setAttribute('type', 'button');
+      card.className = 'rogue-relic-card flip-in';
+      card.style.animationDelay = (i * 120) + 'ms';
+      card.textContent = relic.name + ' — ' + relic.desc;
+      card.addEventListener('click', () => {
+        if (!rogueRun) return;
+        rogueRun = applyRelic(rogueRun, relic.id);
+        saveRogue();
+        playSound('ui-confirm');
+        startRogueFloor();
+      });
+      row.appendChild(card);
+    });
+    body.appendChild(row);
+  } else {
+    if (rogueRun.active) { rogueRun = endRun(rogueRun); saveRogue(); }
+    head.textContent = '無盡燈塔結算：止步第 ' + rogueRun.floor + ' 層｜最高通關 '
+      + rogueRun.bestFloor + ' 層｜流派：' + runSchool(rogueRun)
+      + '｜聖物：' + rogueBadges();
+    body.appendChild(head);
+    const retry = document.createElement('button');
+    retry.setAttribute('type', 'button');
+    retry.className = 'btn-primary rogue-retry';
+    retry.textContent = '一鍵重挑戰無盡燈塔';
+    retry.addEventListener('click', () => newRogueRun());
+    body.appendChild(retry);
+  }
+}
+function wireRoguelite()       {
+  loadRogue();
+  el('rogue-start')?.addEventListener('click', () => newRogueRun());
+  el('rogue-continue')?.addEventListener('click', () => {
+    if (rogueRun && rogueRun.active) startRogueFloor();
+  });
+  renderRoguePanel();
 }
 
 // web/modules/controls.ts — concatenation unit of the web bundle (see scripts/build-web.mjs).
@@ -10386,6 +11069,8 @@ loadLocalMeta();
 loadShellSettings();
 wireOnlineButtons();
 wireShell();
+wireReviewShare();
+wireRoguelite();
 applySettingsUI();
 renderShell();
 showView('home');

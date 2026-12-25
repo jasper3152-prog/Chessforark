@@ -16,6 +16,12 @@ import { aiProfileFor, aiTakeTurn } from '../src/ai.ts';
 import type { TacticalPreview } from '../src/preview.ts';
 import { buildCardPreview, buildMovePreview, buildSkillPreview } from '../src/preview.ts';
 import { ACHIEVEMENTS, CAMPAIGN, PUZZLES, SHOP_ITEMS, TUTORIAL, localFinishReward, pickLine } from '../src/content.ts';
+import { cloneState } from '../src/engine.ts';
+import { decodeBoard, encodeBoard } from '../src/board-code.ts';
+import { analyzeKeyMoments, stateBeforeEvent } from '../src/key-moments.ts';
+import type { KeyMoment } from '../src/key-moments.ts';
+import { RELICS, applyRelic, applyRogueliteStep, buildFloorGame, clearFloor, deserializeRun, endRun, isEliteFloor, newRun, offerRelics, runSchool, serializeRun } from '../src/roguelite.ts';
+import type { RelicDef, RogueliteRun } from '../src/roguelite.ts';
 
 const SYMBOLS: Record<string, string> = {
   'tribunal-pawn': '守', 'tribunal-knight': '騎', 'tribunal-bishop': '審',

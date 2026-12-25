@@ -141,6 +141,8 @@ loadLocalMeta();
 loadShellSettings();
 wireOnlineButtons();
 wireShell();
+wireReviewShare();
+wireRoguelite();
 applySettingsUI();
 renderShell();
 showView('home');

@@ -414,6 +414,14 @@ function renderShopPreview(): void {
   }
   apply.addEventListener('click', () => void buyOrEquipCosmetic(item));
   host.appendChild(apply);
+  if (item.kind === 'linePack') {
+    const listen = document.createElement('button');
+    listen.setAttribute('type', 'button');
+    listen.className = 'shop-preview-listen';
+    listen.textContent = '試聽台詞';
+    listen.addEventListener('click', () => { say('start'); playVoice('start', true); });
+    host.appendChild(listen);
+  }
   const cancel = document.createElement('button');
   cancel.setAttribute('type', 'button');
   cancel.className = 'shop-preview-cancel';

@@ -287,6 +287,8 @@ function startOfflineGame(next: GameState, stageId: string | null = null): void 
   gameId = null; roomCode = null;
   currentStageId = stageId;
   state = next;
+  reviewInitial = cloneState(next); reviewMomentsCache = null;
+  rogueActive = false; // Phase 8: only startRogueFloor re-arms it
   history = [];
   lastFx = null; lastTo = null; selected = null;
   focusPos = { x: 4, y: 6 };

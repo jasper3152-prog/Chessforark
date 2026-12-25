@@ -518,6 +518,7 @@ function wireOnlineButtons(): void {
       if (exitBtn) exitBtn.hidden = false;
       message = '回放：共 ' + data.events.length + ' 步，用上一步／下一步瀏覽。';
       render();
+      renderReplayMoments();
     } catch (err) { message = '回放載入失敗：' + (err as Error).message; render(); }
   });
   const replayStep = (delta: number): void => {

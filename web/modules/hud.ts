@@ -126,6 +126,8 @@ function renderSettlement(): void {
     body.appendChild(note);
   }
   renderGrowthSettlement(body);
+  renderKeyMoments(body);
+  renderRogueSettlement(body);
   const row = document.createElement('div');
   row.className = 'controls settle-actions';
   const again = document.createElement('button');
