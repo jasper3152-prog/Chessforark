@@ -56,19 +56,30 @@ export function puzzleComplete(puzzle: Puzzle, state: GameState): boolean {
   }
 }
 
+/**
+ * Named AI personality styles. The name type lives here (content data) and
+ * src/ai.ts imports it as a type only, so content never imports ai.ts and
+ * there is no import cycle; ai.ts owns the numeric weights per style.
+ */
+export type AiStyleName = 'balanced' | 'territory' | 'hunter' | 'skill';
+export const AI_STYLE_LABELS: Record<AiStyleName, string> = {
+  balanced: '均衡型', territory: '鋪地壓制型', hunter: '獵手斬殺型', skill: '技能連招型',
+};
 export interface CampaignStage {
   id: string; title: string; brief: string; difficulty: Difficulty; options: GameOptions;
+  /** Seaborn AI personality for this stage (see AI_PERSONALITIES in ai.ts). */
+  aiStyle: AiStyleName;
 }
 export const CAMPAIGN: CampaignStage[] = [
-  { id: 'c1', title: '鹽風海岸', brief: '海嗣初現，守住燈光。', difficulty: 'beginner', options: {} },
-  { id: 'c2', title: '退潮礁岩', brief: '礁岩逼近航道。', difficulty: 'beginner', options: { setup: { resources: { seaborn: 2 } } } },
-  { id: 'c3', title: '溺亡祭壇', brief: '祭司牽引著海水。', difficulty: 'normal', options: {} },
-  { id: 'c4', title: '獵手之夜', brief: '獵手成群，提燈而行。', difficulty: 'normal', options: { setup: { resources: { seaborn: 3 } } } },
-  { id: 'c5', title: '漲潮判令', brief: '判令卡模式開啟。', difficulty: 'normal', options: { cards: true, seed: 501 } },
-  { id: 'c6', title: '深海迴廊', brief: '海水已漫過中線。', difficulty: 'hard',
+  { id: 'c1', title: '鹽風海岸', brief: '海嗣初現，守住燈光。敵方風格：均衡型。', difficulty: 'beginner', aiStyle: 'balanced', options: {} },
+  { id: 'c2', title: '退潮礁岩', brief: '礁岩逼近航道。敵方風格：鋪地壓制型。', difficulty: 'beginner', aiStyle: 'territory', options: { setup: { resources: { seaborn: 2 } } } },
+  { id: 'c3', title: '溺亡祭壇', brief: '祭司牽引著海水。敵方風格：技能連招型。', difficulty: 'normal', aiStyle: 'skill', options: {} },
+  { id: 'c4', title: '獵手之夜', brief: '獵手成群，提燈而行。敵方風格：獵手斬殺型。', difficulty: 'normal', aiStyle: 'hunter', options: { setup: { resources: { seaborn: 3 } } } },
+  { id: 'c5', title: '漲潮判令', brief: '判令卡模式開啟。敵方風格：技能連招型。', difficulty: 'normal', aiStyle: 'skill', options: { cards: true, seed: 501 } },
+  { id: 'c6', title: '深海迴廊', brief: '海水已漫過中線。敵方風格：鋪地壓制型。', difficulty: 'hard', aiStyle: 'territory',
     options: { setup: { terrainCells: [{ x: 3, y: 3, terrain: 'sea' }, { x: 4, y: 3, terrain: 'sea' }, { x: 3, y: 4, terrain: 'sea' }, { x: 4, y: 4, terrain: 'sea' }] } } },
-  { id: 'c7', title: '潮母產卵場', brief: '阻止幼體淹沒海岸。', difficulty: 'hard', options: { cards: true, seed: 701 } },
-  { id: 'c8', title: '滿潮決戰', brief: '擊破深海之心，退回深海。', difficulty: 'challenge', options: { cards: true, seed: 801 } },
+  { id: 'c7', title: '潮母產卵場', brief: '阻止幼體淹沒海岸。敵方風格：技能連招型。', difficulty: 'hard', aiStyle: 'skill', options: { cards: true, seed: 701 } },
+  { id: 'c8', title: '滿潮決戰', brief: '擊破深海之心，退回深海。敵方風格：獵手斬殺型。', difficulty: 'challenge', aiStyle: 'hunter', options: { cards: true, seed: 801 } },
 ];
 
 export const TUTORIAL = {

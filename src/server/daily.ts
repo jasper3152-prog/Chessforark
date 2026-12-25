@@ -200,6 +200,7 @@ export function installDaily(ctx: Ctx): void {
     const byStage = new Map(rows.map((r) => [r.stage_id, r]));
     const stages = CAMPAIGN.map((stage) => ({
       id: stage.id, title: stage.title, brief: stage.brief, difficulty: stage.difficulty,
+      aiStyle: stage.aiStyle,
       stars: byStage.get(stage.id)?.stars || 0,
       bestRounds: byStage.get(stage.id)?.best_rounds ?? null,
       maxStars: 3, starReward: CAMPAIGN_STAR_REWARD,

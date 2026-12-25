@@ -6,14 +6,15 @@ import {
   RULES_VERSION, legalCards, legalMoves, legalSkills, replay,
 } from '../src/engine.ts';
 import type { GameState } from '../src/engine.ts';
-import { aiProfileFor, aiTakeTurn, evaluate } from '../src/ai.ts';
+import { AI_PERSONALITIES, aiProfileFor, aiTakeTurn, evaluate } from '../src/ai.ts';
 import {
-  ACHIEVEMENTS, CAMPAIGN, LINE_PACKS, PUZZLES, SHOP_ITEMS, analyzeGameEvents,
+  ACHIEVEMENTS, AI_STYLE_LABELS, CAMPAIGN, LINE_PACKS, PUZZLES, SHOP_ITEMS, analyzeGameEvents,
   campaignStars, dailyChallenge, evaluateAchievements, localFinishReward,
   pickLine, puzzleComplete,
 } from '../src/content.ts';
 import { WsConnection, MAX_BUFFERED_BYTES } from '../src/ws.ts';
 import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { createApp } from '../src/server.ts';
 
@@ -645,4 +646,89 @@ test('stage E growth helpers: local reward mirror and line packs', () => {
   }
   assert.notEqual(pickLine('win', 1, 'lines-stern'), pickLine('win', 1, 'lines-calm'));
   assert.equal(pickLine('win', 1, 'unknown-pack'), pickLine('win', 1, 'lines-default'));
+});
+
+// ---- phase 6: named personalities, campaign styles, trap-territory eval ----
+test('phase 6 personalities: presets distinct, override keeps budgets', () => {
+  const names = Object.keys(AI_PERSONALITIES) as (keyof typeof AI_PERSONALITIES)[];
+  assert.deepEqual(names.sort(), ['balanced', 'hunter', 'skill', 'territory']);
+  // Pairwise distinct weight vectors; each named style leads its own axis.
+  const vectors = names.map((n) => JSON.stringify(AI_PERSONALITIES[n]));
+  assert.equal(new Set(vectors).size, names.length);
+  assert.ok(AI_PERSONALITIES.territory.territory > AI_PERSONALITIES.balanced.territory);
+  assert.ok(AI_PERSONALITIES.hunter.aggression > AI_PERSONALITIES.balanced.aggression);
+  assert.ok(AI_PERSONALITIES.skill.skill > AI_PERSONALITIES.balanced.skill);
+  for (const name of names) {
+    const base = aiProfileFor('hard', 'seaborn');
+    const styled = aiProfileFor('hard', 'seaborn', name);
+    assert.deepEqual(styled.personality, AI_PERSONALITIES[name], name);
+    assert.equal(styled.aggression, AI_PERSONALITIES[name].aggression, name);
+    // Budgets are difficulty-owned: style never widens time/node caps.
+    assert.equal(styled.depth, base.depth);
+    assert.equal(styled.width, base.width);
+    assert.equal(styled.maxNodes, base.maxNodes);
+    assert.equal(styled.timeLimitMs, base.timeLimitMs);
+    assert.equal(styled.quiescence, base.quiescence);
+  }
+  // Raw weight-object override also works; no-arg call is unchanged.
+  const custom = aiProfileFor('normal', 'seaborn', { aggression: 2, territory: 0.5, skill: 0.5 });
+  assert.equal(custom.personality.aggression, 2);
+  assert.equal(custom.aggression, 2);
+  assert.deepEqual(aiProfileFor('hard', 'seaborn').personality,
+    { aggression: 1.05, territory: 0.95, skill: 1 });
+});
+
+test('phase 6 campaign: 8 stages carry legal styles with a gradient', () => {
+  assert.equal(CAMPAIGN.length, 8);
+  for (const stage of CAMPAIGN) {
+    assert.ok(stage.aiStyle in AI_PERSONALITIES, stage.id + ' style ' + stage.aiStyle);
+    assert.ok(stage.brief.includes(AI_STYLE_LABELS[stage.aiStyle]),
+      stage.id + ' brief names its style');
+  }
+  assert.equal(CAMPAIGN[0].aiStyle, 'balanced', 'c1 opens balanced');
+  assert.equal(CAMPAIGN[7].aiStyle, 'hunter', 'c8 closes hunter');
+  assert.ok(new Set(CAMPAIGN.map((stage) => stage.aiStyle)).size >= 4,
+    'all four styles appear across the campaign');
+});
+
+test('phase 6 AI determinism: same state+seed, no Math.random, time cap', () => {
+  const source = readFileSync(new URL('../src/ai.ts', import.meta.url), 'utf8');
+  assert.ok(!source.includes('Math.random'), 'ai.ts must stay deterministic');
+  const pick = (turn: ReturnType<typeof aiTakeTurn>) => ({
+    move: turn.move && [turn.move.pieceId, turn.move.toX, turn.move.toY, turn.move.promoteTo],
+    skill: turn.skill && [turn.skill.pieceId, turn.skill.targetPieceId, turn.skill.targetX, turn.skill.targetY],
+    card: turn.card && [turn.card.cardId, turn.card.targetPieceId],
+  });
+  for (const difficulty of ['hard', 'challenge'] as const) {
+    const state = { ...createGame(difficulty), turn: 'seaborn' as const };
+    const profile = aiProfileFor(difficulty, 'seaborn', 'hunter');
+    const first = aiTakeTurn(state, 4242, profile.aggression, profile);
+    const second = aiTakeTurn(state, 4242, profile.aggression,
+      aiProfileFor(difficulty, 'seaborn', 'hunter'));
+    assert.deepEqual(pick(second), pick(first), difficulty + ' deterministic');
+    // Loose bound on purpose: the hard cap is profile.timeLimitMs (<=110ms)
+    // plus root outcome generation; 500ms only guards runaway search.
+    assert.ok(first.elapsedMs < 500, difficulty + ' elapsed ' + first.elapsedMs + 'ms');
+    assert.ok(second.elapsedMs < 500, difficulty + ' elapsed ' + second.elapsedMs + 'ms');
+  }
+});
+
+test('phase 6 evaluate: trapped on enemy territory costs extra, antisymmetric', () => {
+  const setup = (trapped: boolean) => createGame('hard', { setup: { pieces: [
+    { side: 'tribunal', type: 'king', x: 0, y: 7 },
+    { side: 'tribunal', type: 'queen', x: 4, y: 3, trapped },
+    { side: 'seaborn', type: 'king', x: 4, y: 0 },
+  ], terrainCells: [{ x: 4, y: 3, terrain: 'sea' }] } });
+  const free = setup(false);
+  const caught = setup(true);
+  // Same square, same terrain: the only difference is the trap itself.
+  const balancedGap = evaluate(free, 'tribunal') - evaluate(caught, 'tribunal');
+  const territoryGap = evaluate(free, 'tribunal', AI_PERSONALITIES.territory)
+    - evaluate(caught, 'tribunal', AI_PERSONALITIES.territory);
+  assert.ok(balancedGap > 1050 * 0.35, 'trap penalty beyond the base term: ' + balancedGap);
+  assert.ok(territoryGap > balancedGap, 'territory personality prices the cover higher');
+  for (const weights of [AI_PERSONALITIES.territory, AI_PERSONALITIES.hunter]) {
+    const sum = evaluate(caught, 'tribunal', weights) + evaluate(caught, 'seaborn', weights);
+    assert.ok(Math.abs(sum) < 1e-6, 'antisymmetric under personality weights: ' + sum);
+  }
 });

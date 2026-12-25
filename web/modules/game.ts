@@ -161,7 +161,9 @@ function maybeAi(): void {
     if (gen !== aiGeneration || state !== scheduledState) return;
     if (mode !== 'offline' || state.winner || state.turn !== 'seaborn') return;
     const prevTide = state.pendingTide;
-    const profile = aiProfileFor(state.difficulty, 'seaborn');
+    // Offline campaign: same per-stage personality the server would use.
+    const campaignStage = CAMPAIGN.find((stage) => stage.id === currentStageId);
+    const profile = aiProfileFor(state.difficulty, 'seaborn', campaignStage?.aiStyle);
     const result = aiTakeTurn(state, 20261225, profile.aggression, profile);
     state = result.state;
     message = result.move ? '海嗣：' + describeMove(result.move) + (result.skill ? '，技能 ' + displayLabel(result.skill.label) : '') : '海嗣無棋可下。';

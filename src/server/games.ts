@@ -3,7 +3,7 @@
 // functions register domain functions on the shared ctx (see context.ts);
 // cross-domain calls go through ctx so registration order does not matter.
 import { aiProfileFor, aiTakeTurn } from '../ai.ts';
-import { CAMPAIGN_STAR_REWARD, PUZZLES, analyzeGameEvents, campaignStars, dailyChallenge, evaluateAchievements, puzzleComplete } from '../content.ts';
+import { CAMPAIGN, CAMPAIGN_STAR_REWARD, PUZZLES, analyzeGameEvents, campaignStars, dailyChallenge, evaluateAchievements, puzzleComplete } from '../content.ts';
 import type { Reward } from '../content.ts';
 import { IllegalActionError, RULES_VERSION, applyEvent, createGame, replay } from '../engine.ts';
 import type { Difficulty, GameEvent, GameOptions, GameState, Side } from '../engine.ts';
@@ -368,7 +368,13 @@ export function installGames(ctx: Ctx): void {
     // Solo-like modes: the AI answers immediately on the server, same engine.
     if (updated.mode !== 'online' && next.turn === 'seaborn') {
       const before = next.log.length;
-      const profile = aiProfileFor(updated.difficulty as Difficulty, 'seaborn');
+      // Campaign stages carry a named AI personality (aiStyle); other
+      // content/solo games keep the difficulty-default personality.
+      const campaignStage = updated.content_id?.startsWith('campaign:')
+        ? CAMPAIGN.find((stage) => stage.id === updated.content_id?.slice('campaign:'.length))
+        : undefined;
+      const profile = aiProfileFor(
+        updated.difficulty as Difficulty, 'seaborn', campaignStage?.aiStyle);
       const result = aiTakeTurn(next, 20261225 + updated.seq, profile.aggression, profile);
       const aiEvents = result.state.log.slice(before);
       updated = ctx.appendEvents(updated, aiEvents, null, result.state);

@@ -1177,19 +1177,30 @@ function puzzleComplete(puzzle        , state           )          {
   }
 }
 
+/**
+ * Named AI personality styles. The name type lives here (content data) and
+ * src/ai.ts imports it as a type only, so content never imports ai.ts and
+ * there is no import cycle; ai.ts owns the numeric weights per style.
+ */
+                                                                        
+const AI_STYLE_LABELS                              = {
+  balanced: '均衡型', territory: '鋪地壓制型', hunter: '獵手斬殺型', skill: '技能連招型',
+};
                                 
                                                                                          
+                                                                               
+                       
  
 const CAMPAIGN                  = [
-  { id: 'c1', title: '鹽風海岸', brief: '海嗣初現，守住燈光。', difficulty: 'beginner', options: {} },
-  { id: 'c2', title: '退潮礁岩', brief: '礁岩逼近航道。', difficulty: 'beginner', options: { setup: { resources: { seaborn: 2 } } } },
-  { id: 'c3', title: '溺亡祭壇', brief: '祭司牽引著海水。', difficulty: 'normal', options: {} },
-  { id: 'c4', title: '獵手之夜', brief: '獵手成群，提燈而行。', difficulty: 'normal', options: { setup: { resources: { seaborn: 3 } } } },
-  { id: 'c5', title: '漲潮判令', brief: '判令卡模式開啟。', difficulty: 'normal', options: { cards: true, seed: 501 } },
-  { id: 'c6', title: '深海迴廊', brief: '海水已漫過中線。', difficulty: 'hard',
+  { id: 'c1', title: '鹽風海岸', brief: '海嗣初現，守住燈光。敵方風格：均衡型。', difficulty: 'beginner', aiStyle: 'balanced', options: {} },
+  { id: 'c2', title: '退潮礁岩', brief: '礁岩逼近航道。敵方風格：鋪地壓制型。', difficulty: 'beginner', aiStyle: 'territory', options: { setup: { resources: { seaborn: 2 } } } },
+  { id: 'c3', title: '溺亡祭壇', brief: '祭司牽引著海水。敵方風格：技能連招型。', difficulty: 'normal', aiStyle: 'skill', options: {} },
+  { id: 'c4', title: '獵手之夜', brief: '獵手成群，提燈而行。敵方風格：獵手斬殺型。', difficulty: 'normal', aiStyle: 'hunter', options: { setup: { resources: { seaborn: 3 } } } },
+  { id: 'c5', title: '漲潮判令', brief: '判令卡模式開啟。敵方風格：技能連招型。', difficulty: 'normal', aiStyle: 'skill', options: { cards: true, seed: 501 } },
+  { id: 'c6', title: '深海迴廊', brief: '海水已漫過中線。敵方風格：鋪地壓制型。', difficulty: 'hard', aiStyle: 'territory',
     options: { setup: { terrainCells: [{ x: 3, y: 3, terrain: 'sea' }, { x: 4, y: 3, terrain: 'sea' }, { x: 3, y: 4, terrain: 'sea' }, { x: 4, y: 4, terrain: 'sea' }] } } },
-  { id: 'c7', title: '潮母產卵場', brief: '阻止幼體淹沒海岸。', difficulty: 'hard', options: { cards: true, seed: 701 } },
-  { id: 'c8', title: '滿潮決戰', brief: '擊破深海之心，退回深海。', difficulty: 'challenge', options: { cards: true, seed: 801 } },
+  { id: 'c7', title: '潮母產卵場', brief: '阻止幼體淹沒海岸。敵方風格：技能連招型。', difficulty: 'hard', aiStyle: 'skill', options: { cards: true, seed: 701 } },
+  { id: 'c8', title: '滿潮決戰', brief: '擊破深海之心，退回深海。敵方風格：獵手斬殺型。', difficulty: 'challenge', aiStyle: 'hunter', options: { cards: true, seed: 801 } },
 ];
 
 const TUTORIAL = {
@@ -1447,6 +1458,7 @@ const DEFAULT_LINE_PACK = 'lines-default';
 // wall-clock cap is profile.timeLimitMs (<=150ms) and the deterministic node
 // budget (profile.maxNodes) normally stops the search well before it.
                                                                                                                 
+                                                
 
 
 const VALUES                            = {
@@ -1463,6 +1475,24 @@ const MATE = 1000000;
                 
  
 const BALANCED                = { aggression: 1, territory: 1, skill: 1 };
+
+/**
+ * Named personality presets (Phase 6). A preset only reweights evaluation
+ * and ordering; depth/width/node/time budgets still come from difficulty,
+ * so swapping style never changes the per-turn time contract. Campaign
+ * stages pick one via CampaignStage.aiStyle (content.ts); the style name
+ * type lives in content.ts and is imported here as a type only (no cycle).
+ *   balanced  均衡型     — reference weights.
+ *   territory 鋪地壓制型 — territory/trap coverage first, less core diving.
+ *   hunter    獵手斬殺型 — core pressure and captures first, cedes ground.
+ *   skill     技能連招型 — values ready skills and casts far more readily.
+ */
+const AI_PERSONALITIES                                     = {
+  balanced: { aggression: 1, territory: 1, skill: 1 },
+  territory: { aggression: 0.9, territory: 1.45, skill: 1 },
+  hunter: { aggression: 1.45, territory: 0.85, skill: 0.95 },
+  skill: { aggression: 1, territory: 1.05, skill: 1.5 },
+};
 
 /**
  * Static evaluation from `side`'s perspective. Antisymmetric by construction
@@ -1492,7 +1522,19 @@ function evaluate(state           , side      , weights                = BALANCE
     // A shield is roughly a minor piece: breaking one must be worth a tempo,
     // otherwise the AI rationally trades material forever and games adjudicate.
     if (piece.type === 'king' && piece.shield) value += 320;
-    if (willBeTrapped(state, piece)) value -= VALUES[piece.type] * 0.35 + 25;
+    if (willBeTrapped(state, piece)) {
+      value -= VALUES[piece.type] * 0.35 + 25;
+      // Territory-trap coverage: a piece trapped ON the opponent's ground
+      // is worth less again — the covering side owns the square, the rescue
+      // must come to it, and the victim cannot even skill its way out.
+      // Scaled by piece value (king capped at queen) and the territory
+      // personality, so 鋪地壓制型 actively hunts these covers. Applied to
+      // the piece's own value before the sign flip, so evaluation stays
+      // exactly antisymmetric.
+      if (state.terrain[piece.y][piece.x] === (piece.side === 'tribunal' ? 'sea' : 'light')) {
+        value -= (Math.min(VALUES[piece.type], VALUES.queen) * 0.16 + 18) * weights.territory;
+      }
+    }
     if (piece.marked) value -= 45;
     // Skill-cooldown value: a ready skill is an option worth keeping; a
     // long remaining cooldown on a major piece is a real tempo loss.
@@ -1601,7 +1643,20 @@ function jitter(seed        , index        )         {
                    
  
 
-function aiProfileFor(difficulty            , side      )            {
+function aiProfileFor(
+  difficulty            , side      , personality                              ,
+)            {
+  const profile = baseAiProfileFor(difficulty, side);
+  if (personality === undefined) return profile;
+  // Style override replaces only the personality weights (and the mirrored
+  // aggression field callers pass back into aiTakeTurn); depth, width,
+  // quiescence and node/time budgets are difficulty-owned and unchanged.
+  const weights = typeof personality === 'string'
+    ? AI_PERSONALITIES[personality] : personality;
+  return { ...profile, aggression: weights.aggression, personality: { ...weights } };
+}
+
+function baseAiProfileFor(difficulty            , side      )            {
   // Tribunal is the fixed reference opponent in the simulator (depth 3,
   // wide + deep quiescence: competent-player proxy); the seaborn side
   // carries the difficulty gradient around it: shallower/gentler below,
@@ -1700,8 +1755,35 @@ function moveOrderScore(
   const cell = state.terrain[move.toY][move.toX];
   const ownCell = side === 'tribunal' ? 'light' : 'sea';
   const hostileCell = side === 'tribunal' ? 'sea' : 'light';
-  if (cell === hostileCell && !move.captureId) score -= VALUES[mover.type] * 0.22;
-  if (cell === ownCell) score += 30 * ctx.weights.territory;
+  if (cell === hostileCell && !move.captureId) {
+    // Stepping onto hostile ground traps the mover next turn, but the
+    // engine pays 1 resource for the invasion (hostileEntryResource) —
+    // worth 26, the same rate evaluate() prices resources at. Credit it
+    // explicitly (only below the resource cap, where it is not wasted)
+    // so ordering treats a cheap piece's invasion as an exchange —
+    // resource + advanced square for one trapped turn — instead of
+    // avoiding hostile ground unconditionally.
+    score -= VALUES[mover.type] * 0.22;
+    if (state.resources[side] < RESOURCE_CAP) score += 26;
+  }
+  if (move.captureId && cell === hostileCell) {
+    // Capture on hostile ground: the square shifts one step toward us
+    // (hostile -> normal), so the attacker lands safe AND erases enemy
+    // territory — a swing a plain capture on neutral ground does not get.
+    score += 220 * ctx.weights.territory;
+  } else if (move.captureId && cell === ownCell) {
+    // Capture on our own ground: square shifts toward us and the attacker
+    // cannot be trap-covered there; safer than a neutral-ground capture.
+    score += 90 * ctx.weights.territory;
+  }
+  if (cell === ownCell) {
+    score += 30 * ctx.weights.territory;
+    // Key-terrain push: holding our territory on the midline rows (or
+    // beyond, in the enemy half) is the beachhead the tide/skill push
+    // expands from; order those advances ahead of back-rank shuffling.
+    if (move.toY === 3 || move.toY === 4) score += 70 * ctx.weights.territory;
+    else if (side === 'tribunal' ? move.toY < 3 : move.toY > 4) score += 50 * ctx.weights.territory;
+  }
   const advance = side === 'tribunal' ? 7 - move.toY : move.toY;
   score += advance * (mover.type === 'pawn' ? 14 : 4);
   score += (3.5 - Math.abs(move.toX - 3.5)) * 6;
@@ -6390,7 +6472,9 @@ function maybeAi()       {
     if (gen !== aiGeneration || state !== scheduledState) return;
     if (mode !== 'offline' || state.winner || state.turn !== 'seaborn') return;
     const prevTide = state.pendingTide;
-    const profile = aiProfileFor(state.difficulty, 'seaborn');
+    // Offline campaign: same per-stage personality the server would use.
+    const campaignStage = CAMPAIGN.find((stage) => stage.id === currentStageId);
+    const profile = aiProfileFor(state.difficulty, 'seaborn', campaignStage?.aiStyle);
     const result = aiTakeTurn(state, 20261225, profile.aggression, profile);
     state = result.state;
     message = result.move ? '海嗣：' + describeMove(result.move) + (result.skill ? '，技能 ' + displayLabel(result.skill.label) : '') : '海嗣無棋可下。';
