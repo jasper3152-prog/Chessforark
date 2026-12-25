@@ -1,7 +1,7 @@
 // Offline cache for the static shell. Network-first for HTML/bundle so updates
 // land immediately; cache is only an offline fallback. API/WS never cached.
-const CACHE = 'chessforark-v2';
-const ASSETS = ['./index.html', './bundle.js', './manifest.json'];
+const CACHE = 'chessforark-v3';
+const ASSETS = ['./index.html', './bundle.js', './styles.css', './styles-art.css', './styles-ui.css', './manifest.json'];
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE).then((cache) => cache.addAll(ASSETS)).then(() => self.skipWaiting()),

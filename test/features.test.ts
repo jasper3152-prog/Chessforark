@@ -6,10 +6,11 @@ import {
   RULES_VERSION, legalCards, legalMoves, legalSkills, replay,
 } from '../src/engine.ts';
 import type { GameState } from '../src/engine.ts';
-import { aiProfileFor, aiTakeTurn } from '../src/ai.ts';
+import { aiProfileFor, aiTakeTurn, evaluate } from '../src/ai.ts';
 import {
-  ACHIEVEMENTS, CAMPAIGN, PUZZLES, analyzeGameEvents, campaignStars,
-  dailyChallenge, evaluateAchievements, puzzleComplete,
+  ACHIEVEMENTS, CAMPAIGN, LINE_PACKS, PUZZLES, SHOP_ITEMS, analyzeGameEvents,
+  campaignStars, dailyChallenge, evaluateAchievements, localFinishReward,
+  pickLine, puzzleComplete,
 } from '../src/content.ts';
 import { WsConnection, MAX_BUFFERED_BYTES } from '../src/ws.ts';
 import { EventEmitter } from 'node:events';
@@ -65,7 +66,7 @@ test('drag-game adjudication at round limit by territory + material', () => {
     { side: 'tribunal', type: 'king', x: 4, y: 7 },
     { side: 'tribunal', type: 'queen', x: 3, y: 6 },
     { side: 'seaborn', type: 'king', x: 4, y: 0 },
-  ], turn: 'seaborn', round: 36 } });
+  ], turn: 'seaborn', round: 48 } });
   const king = s.pieces.find((p) => p.side === 'seaborn' && p.type === 'king') as NonNullable<typeof s.pieces[number]>;
   s = applyMove(s, { kind: 'move', pieceId: king.id, toX: 3, toY: 0 });
   s = applyEndTurn(s);
@@ -401,4 +402,245 @@ test('campaign stars settle once per new star; repeat pays no star reward', asyn
     assert.equal(wallet2.coins, wallet1.coins, 'star reward is not farmable');
     assert.equal((await api(ctx, 'GET', '/api/campaign', token)).json.campaign.totalStars, 3);
   } finally { await ctx.app.close(); }
+});
+
+// ---------- 階段 D 零猜測戰術預覽核心 (src/preview.ts) ----------
+import { buildCardPreview, buildMovePreview, buildSkillPreview, previewThreatsAfter } from '../src/preview.ts';
+
+const pvChips = (pv: NonNullable<ReturnType<typeof buildMovePreview>>): string =>
+  pv.chips.map((c) => c.text).join('｜');
+
+test('preview (a): stepping into hostile terrain predicts trap + resource, state untouched', () => {
+  const s = createGame('hard', { setup: { pieces: [
+    { side: 'tribunal', type: 'king', x: 4, y: 7 },
+    { side: 'tribunal', type: 'pawn', x: 4, y: 4, trait: 'keen' },
+    { side: 'seaborn', type: 'king', x: 4, y: 0 },
+  ], terrainCells: [{ x: 4, y: 3, terrain: 'sea' }], resources: { tribunal: 1 } } });
+  const snapshot = JSON.stringify(s);
+  const moves = legalMoves(s).filter((m) => m.toX === 4 && m.toY === 3);
+  const pv = buildMovePreview(s, moves);
+  assert.ok(pv);
+  assert.equal(pv.traps.length, 1);
+  assert.equal(pv.traps[0].outcome, 'trapped');
+  assert.ok(pvChips(pv).includes('受困：守夜人 落入海水 e5'));
+  assert.ok(pvChips(pv).includes('燈火 1→2（+1）'));
+  assert.ok(pvChips(pv).includes('最終落點'));
+  assert.equal(JSON.stringify(s), snapshot, 'preview must not mutate real state');
+});
+
+test('preview (b): brave / guardian / formation negations name their exact reason', () => {
+  const mk = (pieces: any[]) => createGame('hard', { setup: { pieces,
+    terrainCells: [{ x: 4, y: 3, terrain: 'sea' }] } });
+  // Brave self-negation.
+  let s = mk([
+    { side: 'tribunal', type: 'king', x: 0, y: 7 },
+    { side: 'tribunal', type: 'knight', x: 3, y: 5, trait: 'brave' },
+    { side: 'seaborn', type: 'king', x: 4, y: 0 },
+  ]);
+  let pv = buildMovePreview(s, legalMoves(s).filter((m) => m.toX === 4 && m.toY === 3));
+  assert.ok(pv && pv.traps[0]?.outcome === 'negated' && pv.traps[0].reason.includes('勇敢'));
+  // Guardian ally adjacent to the landing square.
+  s = mk([
+    { side: 'tribunal', type: 'king', x: 0, y: 7 },
+    { side: 'tribunal', type: 'knight', x: 3, y: 5, trait: 'keen' },
+    { side: 'tribunal', type: 'rook', x: 5, y: 4, trait: 'guardian' },
+    { side: 'seaborn', type: 'king', x: 4, y: 0 },
+  ]);
+  pv = buildMovePreview(s, legalMoves(s).filter((m) => m.toX === 4 && m.toY === 3));
+  assert.ok(pv && pv.traps[0]?.outcome === 'negated' && pv.traps[0].reason.includes('守護'));
+  assert.ok(pvChips(pv).includes('免疫抵消'));
+  // Tribunal pawn formation with an adjacent ally.
+  s = mk([
+    { side: 'tribunal', type: 'king', x: 0, y: 7 },
+    { side: 'tribunal', type: 'pawn', x: 4, y: 4, trait: 'keen' },
+    { side: 'tribunal', type: 'rook', x: 5, y: 4, trait: 'swift' },
+    { side: 'seaborn', type: 'king', x: 4, y: 0 },
+  ]);
+  pv = buildMovePreview(s, legalMoves(s).filter((m) => m.toX === 4 && m.toY === 3));
+  assert.ok(pv && pv.traps[0]?.outcome === 'negated' && pv.traps[0].reason.includes('結陣'));
+});
+
+test('preview (c): skill push / swap / pull show ghost final landings', () => {
+  // Irene pushes an adjacent enemy into light terrain -> enemy trapped there.
+  let s = createGame('hard', { setup: { pieces: [
+    { side: 'tribunal', type: 'king', x: 0, y: 7 },
+    { side: 'tribunal', type: 'queen', x: 4, y: 4, trait: 'swift' },
+    { side: 'tribunal', type: 'pawn', x: 3, y: 4, trait: 'keen' },
+    { side: 'seaborn', type: 'pawn', x: 4, y: 3, trait: 'keen' },
+    { side: 'seaborn', type: 'king', x: 7, y: 0 },
+  ], terrainCells: [{ x: 4, y: 2, terrain: 'light' }], resources: { tribunal: 3 } } });
+  s = applyMove(s, { kind: 'move', pieceId: s.pieces[2].id, toX: 3, toY: 3 });
+  const push = legalSkills(s).find((a) => a.label.includes('擊退'));
+  assert.ok(push);
+  const snapshot = JSON.stringify(s);
+  let pv = buildSkillPreview(s, push);
+  assert.ok(pv);
+  assert.ok(pv.ghosts.some((g) => g.kind === 'push' && g.toX === 4 && g.toY === 2));
+  assert.ok(pv.traps.some((t) => t.outcome === 'trapped' && t.side === 'seaborn'));
+  assert.ok(pvChips(pv).includes('成本 燈火 2'));
+  assert.ok(pvChips(pv).includes('冷卻 2 回合')); // swift trait: 3-1
+  assert.equal(JSON.stringify(s), snapshot, 'skill preview must not mutate real state');
+  // Swap with an adjacent ally: two ghosts exchange squares.
+  const swap = legalSkills(s).find((a) => a.label.includes('交換'));
+  assert.ok(swap);
+  pv = buildSkillPreview(s, swap);
+  assert.ok(pv && pv.ghosts.filter((g) => g.kind === 'swap').length === 2);
+  // Seaborn bishop pull: tribunal piece dragged one square toward the sea.
+  let s2 = createGame('hard', { setup: { pieces: [
+    { side: 'tribunal', type: 'king', x: 0, y: 7 },
+    { side: 'tribunal', type: 'rook', x: 5, y: 5, trait: 'keen' },
+    { side: 'seaborn', type: 'bishop', x: 3, y: 3, trait: 'swift' },
+    { side: 'seaborn', type: 'pawn', x: 0, y: 1, trait: 'keen' },
+    { side: 'seaborn', type: 'king', x: 7, y: 0 },
+  ], turn: 'seaborn', resources: { seaborn: 3 } } });
+  s2 = applyMove(s2, { kind: 'move', pieceId: s2.pieces[3].id, toX: 0, toY: 2 });
+  const pull = legalSkills(s2).find((a) => a.label.includes('牽引'));
+  assert.ok(pull);
+  pv = buildSkillPreview(s2, pull);
+  assert.ok(pv && pv.ghosts.some((g) => g.kind === 'push' && g.toX === 5 && g.toY === 4));
+  assert.ok(pv.traps.some((t) => t.outcome === 'trapped' && t.side === 'tribunal'));
+});
+
+test('preview (d): recapture threat names victim, attacker and shield-break', () => {
+  const s = createGame('hard', { setup: { pieces: [
+    { side: 'tribunal', type: 'king', x: 0, y: 7 },
+    { side: 'tribunal', type: 'pawn', x: 4, y: 4, trait: 'keen' },
+    { side: 'seaborn', type: 'knight', x: 2, y: 2, trait: 'swift' },
+    { side: 'seaborn', type: 'king', x: 7, y: 0 },
+  ] } });
+  const pv = buildMovePreview(s, legalMoves(s).filter((m) => m.toX === 4 && m.toY === 3));
+  assert.ok(pv);
+  assert.ok(pv.threats.some((t) => t.victimName === '守夜人' && t.attackerName === '獵手'));
+  assert.ok(pvChips(pv).includes('反吃威脅：守夜人 e5 ← 獵手 c6'));
+  // Safe square: explicit no-threat chip (zero guess, not silence).
+  const sSafe = createGame('hard', { setup: { pieces: [
+    { side: 'tribunal', type: 'king', x: 0, y: 7 },
+    { side: 'tribunal', type: 'pawn', x: 4, y: 6, trait: 'keen', hasMoved: false },
+    { side: 'seaborn', type: 'king', x: 7, y: 0 },
+  ] } });
+  const safe = buildMovePreview(sSafe, legalMoves(sSafe).filter((m) => m.toX === 4 && m.toY === 4));
+  assert.ok(safe && safe.threats.length === 0 && pvChips(safe).includes('無反吃威脅'));
+  assert.ok(pvChips(safe).includes('落點安全'));
+  // Shielded core threat is a shield break, and trapped attackers are excluded.
+  const s2 = createGame('hard', { setup: { pieces: [
+    { side: 'tribunal', type: 'king', x: 4, y: 4 },
+    { side: 'seaborn', type: 'rook', x: 4, y: 1, trait: 'swift' },
+    { side: 'seaborn', type: 'king', x: 7, y: 0 },
+  ] } });
+  const threats = previewThreatsAfter(s2, 'tribunal');
+  assert.ok(threats.some((t) => t.shieldBreak && t.victimName === '大審判官'));
+});
+
+test('preview: card trial shows cost, terrain shift and final state without mutating', () => {
+  let s = createGame('hard', { cards: true, seed: 7, setup: { pieces: [
+    { side: 'tribunal', type: 'king', x: 4, y: 7 },
+    { side: 'tribunal', type: 'pawn', x: 4, y: 6, trait: 'keen' },
+    { side: 'seaborn', type: 'king', x: 4, y: 0 },
+  ], resources: { tribunal: 4 } } });
+  s = applyMove(s, { kind: 'move', pieceId: s.pieces[1].id, toX: 4, toY: 5 });
+  const cards = legalCards(s);
+  assert.ok(cards.length > 0);
+  const snapshot = JSON.stringify(s);
+  const pv = buildCardPreview(s, cards[0]);
+  assert.ok(pv && pvChips(pv).includes('成本 燈火 2'));
+  assert.equal(JSON.stringify(s), snapshot);
+  // Stale/illegal previews degrade to null, never throw.
+  assert.equal(buildMovePreview(s, []), null);
+});
+
+// ---- stage E: AI depth/personality/time, growth-loop pure helpers ----
+test('stage E AI profiles: depth gradient, personality, hard time caps', () => {
+  const depths = (['beginner', 'normal', 'hard', 'challenge'] as const)
+    .map((d) => aiProfileFor(d, 'seaborn'));
+  assert.deepEqual(depths.map((p) => p.depth), [1, 3, 3, 4]);
+  assert.ok(depths[1].width < depths[2].width, 'normal narrower than hard at same depth');
+  assert.ok(depths[0].personality.aggression < depths[3].personality.aggression);
+  assert.ok(depths[0].quiescence >= 1 && depths[3].quiescence > depths[0].quiescence);
+  for (const p of depths) {
+    assert.ok(p.timeLimitMs <= 150, 'hard cap explicit and <=150ms');
+    assert.ok(p.maxNodes > 0, 'deterministic node budget set');
+    // Soft mistakes are bounded-window only; hard/challenge never blunder.
+    if (p.blunder > 0) assert.ok(p.mistakeWindow > 0 && p.mistakeWindow <= 60);
+  }
+  assert.equal(depths[2].blunder, 0);
+  assert.equal(depths[3].blunder, 0);
+  assert.equal(aiProfileFor('hard', 'tribunal').depth, 3);
+});
+
+test('stage E AI tactics: mate, shield break, free queen, poisoned pawn', () => {
+  const mate = createGame('hard', { setup: { pieces: [
+    { side: 'tribunal', type: 'king', x: 4, y: 7 },
+    { side: 'tribunal', type: 'queen', x: 3, y: 1 },
+    { side: 'seaborn', type: 'king', x: 4, y: 0, shield: false },
+  ] } });
+  const mateTurn = aiTakeTurn(mate, 1, 1, aiProfileFor('hard', 'tribunal'));
+  assert.equal(mateTurn.state.winner, 'tribunal');
+  const shield = createGame('hard', { setup: { pieces: [
+    { side: 'tribunal', type: 'king', x: 0, y: 7 },
+    { side: 'tribunal', type: 'rook', x: 4, y: 3 },
+    { side: 'seaborn', type: 'king', x: 4, y: 0, shield: true },
+  ] } });
+  const shieldTurn = aiTakeTurn(shield, 1, 1, aiProfileFor('hard', 'tribunal'));
+  assert.equal(shieldTurn.state.pieces.find((q) => q.side === 'seaborn')?.shield, false);
+  // Beginner soft mistakes never decline a free queen (window-bounded).
+  for (let seed = 1; seed <= 12; seed++) {
+    const free = createGame('beginner', { setup: { pieces: [
+      { side: 'tribunal', type: 'king', x: 4, y: 7 },
+      { side: 'tribunal', type: 'queen', x: 4, y: 4 },
+      { side: 'seaborn', type: 'king', x: 4, y: 0 },
+      { side: 'seaborn', type: 'rook', x: 4, y: 2 },
+    ], turn: 'seaborn' } });
+    const turn = aiTakeTurn(free, seed, 1, aiProfileFor('beginner', 'seaborn'));
+    assert.equal(
+      turn.state.pieces.find((q) => q.side === 'tribunal' && q.type === 'queen')?.alive,
+      false, 'seed ' + seed + ' must take the free queen');
+  }
+  // Quiescence: rook must not take a pawn defended by the queen.
+  const poisoned = createGame('beginner', { setup: { pieces: [
+    { side: 'tribunal', type: 'king', x: 0, y: 7 },
+    { side: 'tribunal', type: 'queen', x: 3, y: 5 },
+    { side: 'tribunal', type: 'pawn', x: 4, y: 4, trait: 'keen' },
+    { side: 'seaborn', type: 'king', x: 7, y: 0 },
+    { side: 'seaborn', type: 'rook', x: 4, y: 2 },
+  ], turn: 'seaborn' } });
+  const poisonTurn = aiTakeTurn(poisoned, 3, 1, aiProfileFor('beginner', 'seaborn'));
+  assert.notEqual(poisonTurn.move?.captureId,
+    poisoned.pieces.find((q) => q.type === 'pawn')?.id);
+});
+
+test('stage E AI evaluate antisymmetry, core pressure, time budget', () => {
+  const s = createGame('hard');
+  assert.equal(evaluate(s, 'tribunal'), -evaluate(s, 'seaborn'));
+  const near = createGame('hard', { setup: { pieces: [
+    { side: 'tribunal', type: 'king', x: 0, y: 7 },
+    { side: 'tribunal', type: 'queen', x: 4, y: 2 },
+    { side: 'seaborn', type: 'king', x: 4, y: 0 },
+  ] } });
+  const far = createGame('hard', { setup: { pieces: [
+    { side: 'tribunal', type: 'king', x: 0, y: 7 },
+    { side: 'tribunal', type: 'queen', x: 0, y: 2 },
+    { side: 'seaborn', type: 'king', x: 4, y: 0 },
+  ] } });
+  assert.ok(evaluate(near, 'tribunal') > evaluate(far, 'tribunal'));
+  for (const d of ['hard', 'challenge'] as const) {
+    const profile = aiProfileFor(d, 'seaborn');
+    const turn = aiTakeTurn({ ...createGame(d), turn: 'seaborn' }, 5, profile.aggression, profile);
+    assert.ok(turn.depthReached >= 2, d + ' completes depth>=2, got ' + turn.depthReached);
+    assert.ok(turn.elapsedMs <= profile.timeLimitMs + 120,
+      d + ' elapsed ' + turn.elapsedMs + 'ms vs cap ' + profile.timeLimitMs);
+    assert.ok(turn.nodes <= profile.maxNodes + 1500, d + ' nodes ' + turn.nodes);
+  }
+});
+
+test('stage E growth helpers: local reward mirror and line packs', () => {
+  assert.deepEqual(localFinishReward('normal', 'win', false), { coins: 30, shards: 2 });
+  assert.deepEqual(localFinishReward('challenge', 'win', false), { coins: 60, shards: 4 });
+  assert.deepEqual(localFinishReward('hard', 'loss', false), { coins: 5, shards: 0 });
+  assert.deepEqual(localFinishReward('beginner', 'win', true), { coins: 40, shards: 2 });
+  for (const item of SHOP_ITEMS.filter((i) => i.kind === 'linePack')) {
+    assert.ok(LINE_PACKS[item.id], 'line pack lines exist: ' + item.id);
+    assert.ok(pickLine('start', 1, item.id).length > 0);
+  }
+  assert.notEqual(pickLine('win', 1, 'lines-stern'), pickLine('win', 1, 'lines-calm'));
+  assert.equal(pickLine('win', 1, 'unknown-pack'), pickLine('win', 1, 'lines-default'));
 });

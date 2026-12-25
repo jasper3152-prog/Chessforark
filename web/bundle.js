@@ -97,7 +97,7 @@
 
 const RULES_VERSION = '0.3.0'; // 0.3: 滿潮決戰 + shield-break rewards
 const RESOURCE_CAP = 5;
-const MAX_ROUNDS = 36;
+const MAX_ROUNDS = 48; // stage E: competent defence needs more rounds to convert a core hunt before adjudication
 const SUMMON_PAWN_CAP = 10;
 /** Data-driven balance knobs (rollback = edit here). */
 const BALANCE = {
@@ -114,9 +114,9 @@ const BALANCE = {
    * cannot be restored (skill or card), so drag games end by core kill
    * instead of adjudication. Set > MAX_ROUNDS to disable.
    */
-  lateGameRound: 20,
+  lateGameRound: 14, // stage E: competent AI defence dragged games to adjudication (28-40%); earlier shield dissolve converts to core kills
   /** Beginner gets a later 滿潮決戰: more breathing room, adjudication already rare. */
-  beginnerLateGameRound: 24,
+  beginnerLateGameRound: 18,
 };
 
 /** Round at which 滿潮決戰 starts for a difficulty. */
@@ -342,13 +342,22 @@ function baseMove(piece       , toX        , toY        , captureId             
 function legalMoves(state           , side       = state.turn)         {
   if (state.phase === 'over' || state.winner) return [];
   const moves         = [];
+  // Occupancy index: identical results to pieceAt() scans, O(1) per square
+  // (AI search generates moves at every node; semantics/order unchanged).
+  const occupancy = new Map               ();
+  const byId = new Map               ();
+  for (const q of state.pieces) {
+    byId.set(q.id, q);
+    if (q.alive) occupancy.set(q.y * 8 + q.x, q);
+  }
+  const at = (x        , y        )               => occupancy.get(y * 8 + x) || null;
   for (const piece of state.pieces) {
     if (!piece.alive || piece.side !== side) continue;
     if (side === state.turn && isTrapped(state, piece)) continue;
     if (side !== state.turn && willBeTrapped(state, piece)) continue;
     const addStep = (x        , y        )          => {
       if (!inBoard(x, y)) return false;
-      const target = pieceAt(state, x, y);
+      const target = at(x, y);
       if (target && target.side === side) return false;
       moves.push(baseMove(piece, x, y, target ? target.id : null));
       return !target;
@@ -378,9 +387,9 @@ function legalMoves(state           , side       = state.turn)         {
           moves.push(baseMove(piece, x, y, captureId));
         }
       };
-      if (inBoard(piece.x, piece.y + dir) && !pieceAt(state, piece.x, piece.y + dir)) {
+      if (inBoard(piece.x, piece.y + dir) && !at(piece.x, piece.y + dir)) {
         pushPawn(piece.x, piece.y + dir, null);
-        if (piece.y === startY && !piece.hasMoved && !pieceAt(state, piece.x, piece.y + dir * 2)) {
+        if (piece.y === startY && !piece.hasMoved && !at(piece.x, piece.y + dir * 2)) {
           moves.push(baseMove(piece, piece.x, piece.y + dir * 2, null));
         }
       }
@@ -388,7 +397,7 @@ function legalMoves(state           , side       = state.turn)         {
         const x = piece.x + dx;
         const y = piece.y + dir;
         if (!inBoard(x, y)) continue;
-        const target = pieceAt(state, x, y);
+        const target = at(x, y);
         if (target && target.side !== side) pushPawn(x, y, target.id);
       }
     } else if (piece.type === 'knight') {
@@ -401,14 +410,14 @@ function legalMoves(state           , side       = state.turn)         {
         // square needs to be chosen for either.
         const captures = moves.filter((m) => {
           if (m.pieceId !== piece.id || !m.captureId) return false;
-          const victim = getPiece(state, m.captureId);
+          const victim = byId.get(m.captureId);
           return !!victim && victim.type !== 'king';
         });
         for (const cap of captures) {
           for (const [dx, dy] of KING_DELTAS) {
             const x = cap.toX + dx;
             const y = cap.toY + dy;
-            if (!inBoard(x, y) || pieceAt(state, x, y)) continue;
+            if (!inBoard(x, y) || at(x, y)) continue;
             if (x === piece.x && y === piece.y) continue;
             const variant = { ...cap, extraToX: x, extraToY: y };
             moves.push(variant);
@@ -429,10 +438,10 @@ function legalMoves(state           , side       = state.turn)         {
         const homeY = side === 'tribunal' ? 7 : 0;
         if (piece.x === 4 && piece.y === homeY) {
           const tryCastle = (rookX        , kingToX        , between          , kind                  )       => {
-            const rook = pieceAt(state, rookX, homeY);
+            const rook = at(rookX, homeY);
             if (!rook || rook.type !== 'rook' || rook.side !== side || rook.hasMoved) return;
             if (isTrapped(state, rook)) return;
-            if (between.some((x) => pieceAt(state, x, homeY))) return;
+            if (between.some((x) => at(x, homeY))) return;
             const m = baseMove(piece, kingToX, homeY, null);
             m.castle = kind;
             moves.push(m);
@@ -649,11 +658,13 @@ function pushPiece(state           , piece       , dx        , dy        )      
 
 function lineTargets(state           , piece       , dirs            , enemyOnly         )          {
   const out          = [];
+  const occupancy = new Map               ();
+  for (const q of state.pieces) if (q.alive) occupancy.set(q.y * 8 + q.x, q);
   for (const [dx, dy] of dirs) {
     let x = piece.x + dx;
     let y = piece.y + dy;
     while (inBoard(x, y)) {
-      const target = pieceAt(state, x, y);
+      const target = occupancy.get(y * 8 + x) || null;
       if (target) {
         if (!enemyOnly || target.side !== piece.side) out.push(target);
         break;
@@ -668,6 +679,14 @@ function legalSkills(state           )                {
   if (state.phase !== 'skill' || state.winner) return [];
   const side = state.turn;
   const actions                = [];
+  const occupancy = new Map               ();
+  let seabornPawns = 0;
+  for (const q of state.pieces) {
+    if (!q.alive) continue;
+    occupancy.set(q.y * 8 + q.x, q);
+    if (q.side === 'seaborn' && q.type === 'pawn') seabornPawns++;
+  }
+  const at = (x        , y        )               => occupancy.get(y * 8 + x) || null;
   for (const piece of state.pieces) {
     if (!piece.alive || piece.side !== side) continue;
     if (isTrapped(state, piece) || piece.cooldown > 0) continue;
@@ -703,7 +722,7 @@ function legalSkills(state           )                {
         if (other.side !== side) {
           const px = other.x + Math.sign(other.x - piece.x);
           const py = other.y + Math.sign(other.y - piece.y);
-          if (inBoard(px, py) && !pieceAt(state, px, py)) add(other.id, null, null, '艾麗妮手炮擊退 ' + PIECE_NAMES.seaborn[other.type]);
+          if (inBoard(px, py) && !at(px, py)) add(other.id, null, null, '艾麗妮手炮擊退 ' + PIECE_NAMES.seaborn[other.type]);
         } else {
           add(other.id, null, null, '艾麗妮與 ' + PIECE_NAMES[side][other.type] + ' 交換位置');
         }
@@ -721,12 +740,12 @@ function legalSkills(state           )                {
     } else if (side === 'seaborn' && piece.type === 'knight') {
       for (const [dx, dy] of KING_DELTAS) {
         const x = piece.x + dx; const y = piece.y + dy;
-        if (inBoard(x, y) && !pieceAt(state, x, y)) add(null, x, y, name + '嗜血連跳至 ' + x + ',' + y);
+        if (inBoard(x, y) && !at(x, y)) add(null, x, y, name + '嗜血連跳至 ' + x + ',' + y);
       }
     } else if (side === 'seaborn' && piece.type === 'bishop') {
       for (const target of lineTargets(state, piece, BISHOP_DIRS, false)) {
         const y = target.y - 1;
-        if (inBoard(target.x, y) && !pieceAt(state, target.x, y)) {
+        if (inBoard(target.x, y) && !at(target.x, y)) {
           add(target.id, null, null, name + '深海牽引 ' + PIECE_NAMES[target.side][target.type]);
         }
       }
@@ -736,15 +755,15 @@ function legalSkills(state           )                {
         if (Math.abs(enemy.x - piece.x) > 1 || Math.abs(enemy.y - piece.y) > 1) continue;
         const px = enemy.x + Math.sign(enemy.x - piece.x);
         const py = enemy.y + Math.sign(enemy.y - piece.y);
-        if (inBoard(px, py) && !pieceAt(state, px, py)) add(enemy.id, null, null, name + '潮汐衝擊 ' + PIECE_NAMES.tribunal[enemy.type]);
+        if (inBoard(px, py) && !at(px, py)) add(enemy.id, null, null, name + '潮汐衝擊 ' + PIECE_NAMES.tribunal[enemy.type]);
       }
     } else if (side === 'seaborn' && piece.type === 'queen') {
       for (const [dx, dy] of KING_DELTAS) {
         const x = piece.x + dx; const y = piece.y + dy;
         if (!inBoard(x, y)) continue;
         // Never summon a pawn on its last rank (y=7): it could never move.
-        if (!pieceAt(state, x, y) && state.terrain[y][x] === 'sea' && y !== 7 &&
-          state.pieces.filter((p) => p.alive && p.side === 'seaborn' && p.type === 'pawn').length < SUMMON_PAWN_CAP)
+        if (!at(x, y) && state.terrain[y][x] === 'sea' && y !== 7 &&
+          seabornPawns < SUMMON_PAWN_CAP)
           add(null, x, y, '潮母漲潮產卵於 ' + x + ',' + y);
         else if (state.terrain[y][x] !== 'sea') add(null, x, y, '潮母漲潮擴張 ' + x + ',' + y);
       }
@@ -1189,7 +1208,7 @@ const TUTORIAL = {
     { title: '移動', text: '點選一顆審判庭棋子，再點亮起的格子移動。海水是敵對地板，踏入會受困一回合，但能獲得 1 燈火。', check: 'move' },
     { title: '技能', text: '移動後，任一友軍可以放一次技能（消耗燈火＋冷卻），或結束回合。試著放一次技能。', check: 'skill' },
     { title: '領地與潮汐', text: '吃子、技能與潮汐會一格一格推進領地，推進前會預告。結束回合，觀察海嗣行動。', check: 'endTurn' },
-    { title: '擊破核心', text: '核心有護盾擋第一次攻擊，破盾能得燈火並推進領地。第 20 回合起進入滿潮決戰（入門第 24 回合），護盾消散且無法恢復。自由對弈，擊破深海之心獲勝。', check: 'win' },
+    { title: '擊破核心', text: '核心有護盾擋第一次攻擊，破盾能得燈火並推進領地。第 14 回合起進入滿潮決戰（入門第 18 回合），護盾消散且無法恢復。自由對弈，擊破深海之心獲勝。', check: 'win' },
   ],
 };
 
@@ -1259,9 +1278,66 @@ const LINES                           = {
   lose: ['這次是海潮贏了。下一次，我們會更堅定。'],
   card: ['判令已下。'],
 };
-function pickLine(trigger        , seed        )         {
-  const lines = LINES[trigger] || LINES.start;
+/** Shop line packs (original lines; missing triggers fall back to default). */
+const LINE_PACKS                                           = {
+  'lines-default': LINES,
+  'lines-calm': {
+    start: ['提燈已點上。先看清潮汐，再落子，Doctor。'],
+    capture: ['一格，退回去。'],
+    skill: ['燈火所至，秩序所至。'],
+    trapped: ['受困一回合。呼吸，等待。'],
+    threat: ['核心被盯上了。冷靜應對。'],
+    win: ['滿潮已退。海岸線，守住了。'],
+    lose: ['這次退一步。下一次，我們更堅定。'],
+    card: ['判令已下。'],
+    ireneDown: ['提燈交給你們了。繼續前進。'],
+  },
+  'lines-stern': {
+    start: ['判決開始。海嗣，一步也不許越線。'],
+    capture: ['判決執行。退回深海。'],
+    skill: ['燈火即律法，違者受困。'],
+    trapped: ['受困不是藉口。下一回合，討回來。'],
+    threat: ['警告。核心若失守，判決由我親自執行。'],
+    win: ['滿潮退散。海岸線，無人越界。'],
+    lose: ['這次是海潮贏了。記住這份恥辱，下次討回。'],
+    card: ['判令已下，不容置疑。'],
+    ireneDown: ['我還站得起來。提燈不熄，判決不停。'],
+  },
+  'lines-fulltide': {
+    start: ['滿潮將至，提燈照亮前路。深海，退回深海。'],
+    capture: ['潮水退了一格，判決進了一步。'],
+    skill: ['燈火連成海岸線，滿潮也沖不散。'],
+    trapped: ['海水纏腳，燈火未熄。等我一回合。'],
+    threat: ['滿潮在盯著核心。守住它，Doctor。'],
+    win: ['滿潮已退，海岸線守住了。這是我們的判決。'],
+    lose: ['潮水暫勝。燈還亮著，我們會回來。'],
+    card: ['滿潮判令，已下。'],
+    ireneDown: ['提燈交給你們了。滿潮之前，不要熄燈。'],
+  },
+};
+function pickLine(trigger        , seed        , packId         = 'lines-default')         {
+  const pack = LINE_PACKS[packId] || LINES;
+  const lines = pack[trigger] || LINES[trigger] || LINES.start;
   return lines[Math.abs(seed) % lines.length];
+}
+
+/**
+ * Offline finish reward mirroring the backend solo/campaign table
+ * (src/server/games.ts grantFinishRewards) so local settlement feedback
+ * matches what the server would pay. Online/content first-clear rewards
+ * stay server-only.
+ */
+function localFinishReward(
+  difficulty            , outcome                         , campaign         ,
+)         {
+  if (campaign) return outcome === 'win' ? { coins: 40, shards: 2 } : { coins: 5, shards: 0 };
+  if (outcome === 'win') {
+    return {
+      beginner: { coins: 20, shards: 1 }, normal: { coins: 30, shards: 2 },
+      hard: { coins: 45, shards: 3 }, challenge: { coins: 60, shards: 4 },
+    }[difficulty];
+  }
+  return outcome === 'draw' ? { coins: 10, shards: 0 } : { coins: 5, shards: 0 };
 }
 
 // ---- per-side game analysis (achievements / missions, anti-farm) ----
@@ -1352,62 +1428,153 @@ const DEFAULT_THEME = 'theme-lantern';
 const DEFAULT_LINE_PACK = 'lines-default';
 
 // Scoring AI shared by the web frontend, backend and balance simulator.
-// Deterministic for a given (state, seed): no Math.random.
-// Depth-2 search (own turn incl. skill/card, then opponent best reply)
-// with candidate pruning and a hard time cap; difficulty profiles vary
-// search depth, blunder rate and aggression for the seaborn side.
-                                                                                                         
+// Deterministic for a given (state, seed) whenever the node budget completes
+// (the wall-clock cap is only a safety valve). Stage E search:
+//   - negamax alpha-beta over full-turn outcomes (move + skill/card/end),
+//     iterative deepening so a budget abort keeps the last completed depth;
+//   - move ordering: core kill / shield break / MVV-LVA captures first,
+//     then promotion, core pressure, terrain and history heuristic;
+//   - quiescence search over captures + shield breaks + promotions at the
+//     horizon, so a hanging queen or a shield break is never just past the
+//     search edge (horizon effect);
+//   - evaluation: material, shield, trapped/marked, skill-cooldown value,
+//     territory (row-weighted), resources, core pressure/safety, advance;
+//   - difficulty = depth + width + quiescence + personality weights
+//     (aggression / territory / skill). Lower difficulties make bounded
+//     "soft mistakes" (a near-best line within a centipawn window), never
+//     the old random blunder that hung pieces for free.
+// Time contract: every profile targets <100ms per turn on average; the hard
+// wall-clock cap is profile.timeLimitMs (<=150ms) and the deterministic node
+// budget (profile.maxNodes) normally stops the search well before it.
+                                                                                                                
 
 
 const VALUES                            = {
-  pawn: 100, knight: 300, bishop: 320, rook: 500, queen: 900, king: 100000,
+  pawn: 100, knight: 300, bishop: 320, rook: 560, queen: 1050, king: 100000,
 };
+const MATE = 1000000;
 
-function evaluate(state           , side      )         {
+                                
+                                                     
+                     
+                                                   
+                    
+                                                                
+                
+ 
+const BALANCED                = { aggression: 1, territory: 1, skill: 1 };
+
+/**
+ * Static evaluation from `side`'s perspective. Antisymmetric by construction
+ * (evaluate(s, a) === -evaluate(s, b)) so negamax sign flips are exact even
+ * with personality weights: weights scale both sides' terms equally.
+ */
+function evaluate(state           , side      , weights                = BALANCED)         {
   if (state.phase === 'over') {
     if (!state.winner) return 0;
-    return state.winner === side ? 1000000 : -1000000;
+    return state.winner === side ? MATE : -MATE;
   }
+  const opp = otherSide(side);
   let score = 0;
+  let ownKing               = null;
+  let enemyKing               = null;
   for (const piece of state.pieces) {
     if (!piece.alive) continue;
+    if (piece.type === 'king') {
+      if (piece.side === side) ownKing = piece; else enemyKing = piece;
+    }
+  }
+  const lateRamp = 1 + Math.min(3.0, Math.max(0, state.round - (lateGameRoundFor(state.difficulty) - 6)) * 0.25);
+  for (const piece of state.pieces) {
+    if (!piece.alive) continue;
+    const sign = piece.side === side ? 1 : -1;
     let value = VALUES[piece.type];
     // A shield is roughly a minor piece: breaking one must be worth a tempo,
     // otherwise the AI rationally trades material forever and games adjudicate.
     if (piece.type === 'king' && piece.shield) value += 320;
-    if (willBeTrapped(state, piece)) value -= VALUES[piece.type] * 0.35;
-    if (piece.marked) value -= 40;
-    if (piece.cooldown === 0 && piece.type !== 'pawn') value += 8;
+    if (willBeTrapped(state, piece)) value -= VALUES[piece.type] * 0.35 + 25;
+    if (piece.marked) value -= 45;
+    // Skill-cooldown value: a ready skill is an option worth keeping; a
+    // long remaining cooldown on a major piece is a real tempo loss.
+    if (piece.type !== 'pawn') {
+      const ready = piece.type === 'queen' ? 16 : piece.type === 'king' ? 12
+        : piece.type === 'rook' ? 10 : 8;
+      value += (piece.cooldown === 0 ? ready : -piece.cooldown * 3) * weights.skill;
+    } else if (piece.cooldown === 0) value += 4 * weights.skill;
+    if (piece.evolved > 0) value += piece.evolved * 18;
     const advance = piece.side === 'tribunal' ? 7 - piece.y : piece.y;
     value += advance * (piece.type === 'pawn' ? 7 : 2);
-    // Central control helps reach the enemy core.
     value += (3.5 - Math.abs(piece.x - 3.5)) * 3;
-    score += piece.side === side ? value : -value;
-  }
-  const counts = terrainCounts(state);
-  const territory = side === 'tribunal' ? counts.light - counts.sea : counts.sea - counts.light;
-  score += territory * 9;
-  score += (state.resources[side] - state.resources[otherSide(side)]) * 26;
-  if (state.ireneDefeated) score += side === 'seaborn' ? 60 : -60;
-  // Core pressure: pieces near the enemy core threaten shield/core. Pressure
-  // ramps up as 滿潮決戰 approaches so both AIs position attackers before the
-  // shields dissolve instead of drifting into adjudication.
-  const enemyKing = state.pieces.find((q) => q.alive && q.side !== side && q.type === 'king');
-  const ownKing = state.pieces.find((q) => q.alive && q.side === side && q.type === 'king');
-  const lateRamp = 1 + Math.min(1.2, Math.max(0, state.round - (lateGameRoundFor(state.difficulty) - 6)) * 0.1);
-  for (const piece of state.pieces) {
-    if (!piece.alive || piece.type === 'king') continue;
-    const weight = piece.type === 'queen' ? 40 : piece.type === 'rook' ? 24
-      : piece.type === 'pawn' ? 10 : 18;
-    if (piece.side === side && enemyKing) {
-      const d = Math.max(Math.abs(piece.x - enemyKing.x), Math.abs(piece.y - enemyKing.y));
-      score += Math.max(0, 6 - d) * weight * (enemyKing.shield ? 1.0 : 1.8) * lateRamp;
+    const cell = state.terrain[piece.y][piece.x];
+    const ownCell = piece.side === 'tribunal' ? 'light' : 'sea';
+    const hostileCell = piece.side === 'tribunal' ? 'sea' : 'light';
+    if (cell === ownCell) value += 4 * weights.territory;
+    else if (cell === hostileCell) value -= 16;
+    // Core pressure: attackers near the enemy core threaten shield/core and
+    // ramp up as 滿潮決戰 approaches so both AIs position before shields
+    // dissolve instead of drifting into adjudication. The mirror term is
+    // core safety: enemy attackers near our core cost the same, scaled by
+    // how exposed (shieldless) that core is.
+    if (piece.type !== 'king') {
+      const w = piece.type === 'queen' ? 40 : piece.type === 'rook' ? 24
+        : piece.type === 'pawn' ? 10 : 18;
+      const target = piece.side === side ? enemyKing : ownKing;
+      if (target) {
+        const d = Math.max(Math.abs(piece.x - target.x), Math.abs(piece.y - target.y));
+        value += Math.max(0, 6 - d) * w * (target.shield ? 1.0 : 2.6) * lateRamp * weights.aggression;
+      }
+    } else {
+      // Core escape squares: a cornered shieldless core is a liability.
+      let escapes = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        if (!dx && !dy) continue;
+        const x = piece.x + dx; const y = piece.y + dy;
+        if (x < 0 || x > 7 || y < 0 || y > 7) continue;
+        if (state.terrain[y][x] !== hostileCell) escapes++;
+      }
+      value += escapes * (piece.shield ? 2 : 5);
     }
-    if (piece.side !== side && ownKing) {
-      const d = Math.max(Math.abs(piece.x - ownKing.x), Math.abs(piece.y - ownKing.y));
-      score -= Math.max(0, 6 - d) * weight * (ownKing.shield ? 1.0 : 1.8) * lateRamp;
+    score += sign * value;
+  }
+  // King-zone coordination: a lone attacker rarely mates a fleeing core;
+  // two or more attackers inside the zone, and escape squares denied by
+  // them, are what actually convert. Without this term both AIs trade
+  // down into bare endgames that adjudicate (stage E sim: 28-40%).
+  for (const king of [ownKing, enemyKing]) {
+    if (!king) continue;
+    const attackers = state.pieces.filter((q) => q.alive && q.side !== king.side
+      && q.type !== 'king'
+      && Math.max(Math.abs(q.x - king.x), Math.abs(q.y - king.y)) <= 3);
+    if (attackers.length === 0) continue;
+    const hostile = king.side === 'tribunal' ? 'sea' : 'light';
+    let denied = 0;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      if (!dx && !dy) continue;
+      const x = king.x + dx; const y = king.y + dy;
+      if (x < 0 || x > 7 || y < 0 || y > 7) { denied++; continue; }
+      if (state.terrain[y][x] === hostile) { denied++; continue; }
+      if (attackers.some((a) => Math.max(Math.abs(a.x - x), Math.abs(a.y - y)) <= 1
+        && (a.type === 'queen' || a.type === 'rook' || a.type === 'knight'))) denied++;
+    }
+    const zone = (Math.max(0, attackers.length - 1) * 240 + Math.max(0, denied - 3) * 150)
+      * (king.shield ? 0.7 : 2.0) * lateRamp * weights.aggression;
+    score += king.side === side ? -zone : zone;
+  }
+  // Territory: plain count plus a row-weighted term (invading the enemy
+  // half is worth more than padding your own back rank).
+  let territory = 0;
+  for (let y = 0; y < 8; y++) {
+    const rowWeight = 1 + Math.abs(y - 3.5) * 0.12;
+    for (let x = 0; x < 8; x++) {
+      const cell = state.terrain[y][x];
+      if (cell === 'normal') continue;
+      const cellSide       = cell === 'light' ? 'tribunal' : 'seaborn';
+      territory += (cellSide === side ? 1 : -1) * rowWeight;
     }
   }
+  score += territory * 6.5 * weights.territory * (state.round >= lateGameRoundFor(state.difficulty) ? 0.45 : 1);
+  score += (state.resources[side] - state.resources[opp]) * 26;
+  if (state.ireneDefeated) score += side === 'seaborn' ? 70 : -70;
   return score;
 }
 
@@ -1417,19 +1584,60 @@ function jitter(seed        , index        )         {
   return (h % 1000) / 1000;
 }
 
-                                                                                                                       
+                            
+                
+                                                                      
+                  
+                                                                        
+                        
+                     
+                                           
+                      
+                 
+                             
+                                                                             
+                     
+                                                                         
+                   
+ 
+
 function aiProfileFor(difficulty            , side      )            {
-  if (side === 'tribunal') return { depth: 2, blunder: 0, aggression: 1, timeLimitMs: 800 };
+  // Tribunal is the fixed reference opponent in the simulator (depth 3,
+  // wide + deep quiescence: competent-player proxy); the seaborn side
+  // carries the difficulty gradient around it: shallower/gentler below,
+  // deeper above.
+  if (side === 'tribunal') {
+    return {
+      depth: 3, blunder: 0, mistakeWindow: 0, aggression: 1.05, timeLimitMs: 100,
+      width: 14, personality: { aggression: 1.05, territory: 1, skill: 1.05 },
+      quiescence: 4, maxNodes: 7000,
+    };
+  }
   switch (difficulty) {
-    case 'beginner': return { depth: 2, blunder: 0.30, aggression: 0.8, timeLimitMs: 600, width: 6 };
-    // Normal softened (blunder 0.1->0.17, width 10->8, aggression 1->0.95)
-    // after the end-turn baseline pruning fix: the AI now declines marginal
-    // skills it used to be forced into, which collapsed normal tribunal
-    // win rate to the hard level (35% vs 36% over 100 games). With this
-    // profile normal is back to ~53% over 200 games, gradient restored.
-    case 'normal': return { depth: 2, blunder: 0.17, aggression: 0.95, timeLimitMs: 600, width: 8 };
-    case 'hard': return { depth: 2, blunder: 0, aggression: 1.05, timeLimitMs: 900, width: 10 };
-    case 'challenge': return { depth: 2, blunder: 0, aggression: 1.25, timeLimitMs: 1200, width: 12 };
+    case 'beginner': // shallow + gentle: sees one reply, soft mistakes only
+      return {
+        depth: 1, blunder: 0.03, mistakeWindow: 45, aggression: 1.05, timeLimitMs: 45,
+        width: 13, personality: { aggression: 1.05, territory: 1, skill: 1 },
+        quiescence: 2, maxNodes: 900,
+      };
+    case 'normal':
+      return {
+        depth: 3, blunder: 0.05, mistakeWindow: 40, aggression: 1.0, timeLimitMs: 80,
+        width: 8, personality: { aggression: 1.0, territory: 1, skill: 1 },
+        quiescence: 3, maxNodes: 3500,
+      };
+    case 'hard':
+      return {
+        depth: 3, blunder: 0, mistakeWindow: 0, aggression: 1.05, timeLimitMs: 90,
+        width: 10, personality: { aggression: 1.05, territory: 0.95, skill: 1 },
+        quiescence: 3, maxNodes: 4500,
+      };
+    case 'challenge': // deepest + aggressive/territory personality
+      return {
+        depth: 4, blunder: 0, mistakeWindow: 0, aggression: 1.2, timeLimitMs: 110,
+        width: 11, personality: { aggression: 1.2, territory: 1.05, skill: 1.05 },
+        quiescence: 4, maxNodes: 9000,
+      };
   }
 }
 
@@ -1439,58 +1647,261 @@ function aiProfileFor(difficulty            , side      )            {
                             
                           
                     
+                                                               
+                       
+                
  
 
-                                                                                                                      
+                   
+                                                                                   
+                                   
+ 
 
-/** All pruned full-turn outcomes (move + optional skill/card, or end turn). */
-function turnOutcomes(state           , side      , moveLimit        , seed        , aggression        )            {
-  const moves = legalMoves(state);
-  const kingIds = new Set(state.pieces.filter((p) => p.type === 'king').map((p) => p.id));
-  const scored = moves.map((move, i) => {
-    const after = applyLegalMove(state, move);
-    let quick = evaluate(after, side) + jitter(seed + state.turnIndex, i) * 6;
-    if (move.captureId) quick += 12 * aggression;
-    // Attacking the core (shield break or kill) must survive candidate pruning.
-    if (move.captureId && kingIds.has(move.captureId)) quick += 160 * aggression;
-    return { move, after, quick };
-  }).sort((a, b) => b.quick - a.quick).slice(0, moveLimit);
+                     
+                         
+               
+                   
+                   
+                
+                   
+                               
+ 
 
+function budgetHit(ctx           )          {
+  if (ctx.aborted) return true;
+  if (ctx.nodes >= ctx.maxNodes) { ctx.aborted = true; return true; }
+  if (Date.now() > ctx.deadline) { ctx.aborted = true; return true; }
+  return false;
+}
+
+/** Cheap move-ordering score (no apply): tactical moves first. */
+function moveOrderScore(
+  state           , move      , byId                    , ctx           ,
+  enemyKing              ,
+)         {
+  const mover = byId.get(move.pieceId)         ;
+  const side = mover.side;
+  let score = ctx.history.get(move.pieceId + '>' + move.toX + ',' + move.toY) || 0;
+  if (move.captureId) {
+    const victim = byId.get(move.captureId)         ;
+    if (victim.type === 'king') {
+      // Core kill ends the game; shield break is the biggest non-terminal
+      // swing. Both must survive candidate pruning at every node.
+      score += victim.shield ? 60000 : 1000000;
+    } else {
+      // MVV-LVA: most valuable victim, least valuable attacker.
+      score += 10000 + VALUES[victim.type] * 10 - VALUES[mover.type] / 10;
+      if (victim.marked) score += 300;
+    }
+    score *= 0.7 + 0.3 * ctx.weights.aggression;
+  }
+  if (move.promoteTo) score += 8000 + VALUES[move.promoteTo] * 5;
+  if (move.castle) score += 120;
+  const cell = state.terrain[move.toY][move.toX];
+  const ownCell = side === 'tribunal' ? 'light' : 'sea';
+  const hostileCell = side === 'tribunal' ? 'sea' : 'light';
+  if (cell === hostileCell && !move.captureId) score -= VALUES[mover.type] * 0.22;
+  if (cell === ownCell) score += 30 * ctx.weights.territory;
+  const advance = side === 'tribunal' ? 7 - move.toY : move.toY;
+  score += advance * (mover.type === 'pawn' ? 14 : 4);
+  score += (3.5 - Math.abs(move.toX - 3.5)) * 6;
+  if (enemyKing && mover.type !== 'king') {
+    const before = Math.max(Math.abs(mover.x - enemyKing.x), Math.abs(mover.y - enemyKing.y));
+    const after = Math.max(Math.abs(move.toX - enemyKing.x), Math.abs(move.toY - enemyKing.y));
+    score += (before - after) * 26 * ctx.weights.aggression * (enemyKing.shield ? 1 : 1.6);
+    if (after <= 1) score += 380 * ctx.weights.aggression;
+    else if (after === 2) score += 90 * ctx.weights.aggression;
+  }
+  return score;
+}
+
+/** Heuristic value of a skill/card continuation, for preselection only. */
+function continuationScore(
+  state           , skill                    , card                   , byId                    ,
+)         {
+  const target = (skill?.targetPieceId || card?.targetPieceId)
+    ? byId.get((skill?.targetPieceId || card?.targetPieceId)          ) : undefined;
+  let score = 0;
+  if (skill) {
+    const actor = byId.get(skill.pieceId)         ;
+    if (target && target.side === actor.side && willBeTrapped(state, target)) {
+      score += VALUES[target.type] * 0.35; // rescue
+    }
+    if (actor.type === 'king' && target?.type === 'king') score += 300; // shield restore
+    if (actor.type === 'queen' && actor.side === 'seaborn' && !target) score += 130; // summon/expand
+    if (target && target.side !== actor.side) score += VALUES[target.type] * 0.18 + 40; // mark/push/pull
+    if (!target) score += 45; // terrain push / reposition
+    score -= skill.cost * 26;
+  }
+  if (card) {
+    const byCard                         = {
+      'lantern-oil': 26, 'holy-shield': 300, 'reinforcement': 120, 'steal-resource': 52,
+      'bind-verdict': 90, 'rescue-order': 80, 'mark-order': 60, 'cooldown-reset': 70,
+      'bright-verdict': 45, 'tide-reroute': 70, 'ebb-order': 55, 'swap-order': 40,
+    };
+    score += (byCard[card.cardId] ?? 40) - 52;
+    if (target && target.side === state.turn && willBeTrapped(state, target)) score += VALUES[target.type] * 0.3;
+  }
+  return score;
+}
+
+/**
+ * Pruned full-turn outcomes for the side to move, best-ordered first.
+ * `width` moves survive ordering; per move the end-turn baseline plus the
+ * best skill/card continuations compete on static evaluation, and
+ * `contKeep` of them survive (the end-turn baseline is always kept when
+ * contKeep >= 2, so the AI is never forced into a net-negative cast).
+ */
+function turnOutcomes(
+  state           , width        , contKeep        , ctx           , tacticalOnly = false,
+)            {
+  const side = state.turn;
+  const byId = new Map(state.pieces.map((p) => [p.id, p]));
+  let moves = legalMoves(state);
+  if (tacticalOnly) moves = moves.filter((m) => m.captureId || m.promoteTo);
+  const enemyKing = state.pieces.find((q) => q.alive && q.side !== side && q.type === 'king') || null;
+  const ownKing = state.pieces.find((q) => q.alive && q.side === side && q.type === 'king') || null;
+  const scoredMoves = moves
+    .map((move, i) => ({ move, order: moveOrderScore(state, move, byId, ctx, enemyKing) + jitter(ctx.seed + state.turnIndex, i) * 4 }))
+    .sort((a, b) => b.order - a.order);
+  const ordered = scoredMoves.slice(0, width);
+  if (!tacticalOnly && scoredMoves.length > width) {
+    // Diversity reserve: a quiet king escape or a capture of the piece
+    // threatening our core scores poorly on ordering heuristics, but
+    // pruning it away is how the AI used to walk into mate-in-1.
+    const reserve                     = [];
+    const bestKingMove = scoredMoves.find((e) => byId.get(e.move.pieceId)?.type === 'king');
+    if (bestKingMove) reserve.push(bestKingMove);
+    if (ownKing) {
+      const defender = scoredMoves.find((e) => {
+        if (!e.move.captureId) return false;
+        const victim = byId.get(e.move.captureId);
+        return !!victim && Math.max(Math.abs(victim.x - ownKing.x), Math.abs(victim.y - ownKing.y)) <= 3;
+      });
+      if (defender) reserve.push(defender);
+    }
+    for (const entry of reserve) {
+      if (ordered.includes(entry)) continue;
+      // Replace the lowest-ordered non-tactical entry, keep width fixed.
+      for (let i = ordered.length - 1; i >= 0; i--) {
+        if (!ordered[i].move.captureId && !ordered[i].move.promoteTo) { ordered[i] = entry; break; }
+      }
+    }
+  }
   const outcomes            = [];
-  for (const { move, after } of scored) {
+  for (const { move } of ordered) {
+    if (outcomes.length > 0 && Date.now() > ctx.deadline) { ctx.aborted = true; break; }
+    ctx.nodes++;
+    const after = applyLegalMove(state, move);
+    const tactical = !!move.captureId || !!move.promoteTo;
     if (after.phase === 'over') {
-      outcomes.push({ state: after, move, skill: null, card: null, quick: evaluate(after, side) });
+      outcomes.push({ state: after, move, skill: null, card: null, quick: evaluate(after, side, ctx.weights), tactical });
       continue;
     }
-    // End-turn baseline plus the best few skill/card continuations.
+    if (tacticalOnly) {
+      // Quiescence resolves material swings; the skill phase is folded into
+      // the static eval instead of branching on every cast.
+      const end = applyEndTurn(after);
+      outcomes.push({ state: end, move, skill: null, card: null, quick: evaluate(end, side, ctx.weights), tactical });
+      continue;
+    }
     const endTurnState = applyEndTurn(after);
     const continuations                                                                                            = [
-      { state: endTurnState, skill: null, card: null, score: evaluate(endTurnState, side) },
+      { state: endTurnState, skill: null, card: null, score: evaluate(endTurnState, side, ctx.weights) },
     ];
-    for (const skill of legalSkills(after)) {
-      const s2 = applyLegalSkill(after, skill);
-      continuations.push({ state: s2, skill, card: null, score: evaluate(s2, side) });
-    }
-    for (const card of legalCards(after)) {
-      const s2 = applyLegalCard(after, card);
-      continuations.push({ state: s2, skill: null, card, score: evaluate(s2, side) });
+    const afterById = new Map(after.pieces.map((p) => [p.id, p]));
+    const casts                                                                          = [
+      ...legalSkills(after).map((skill) => ({ skill, card: null, guess: continuationScore(after, skill, null, afterById) })),
+      ...legalCards(after).map((card) => ({ skill: null, card, guess: continuationScore(after, null, card, afterById) })),
+    ].sort((a, b) => b.guess - a.guess);
+    // Skill personality: skill-typed AI preselects more casts and credits
+    // casting a small bonus; gentle AI often just ends the turn.
+    const castLimit = contKeep >= 2 ? 5 : 1;
+    for (const cast of casts.slice(0, castLimit)) {
+      if (cast.guess < (contKeep >= 2 ? -40 : -10)) continue;
+      ctx.nodes++;
+      const s2 = cast.skill ? applyLegalSkill(after, cast.skill) : applyLegalCard(after, cast.card              );
+      const bonus = (ctx.weights.skill - 1) * 30;
+      continuations.push({
+        state: s2, skill: cast.skill, card: cast.card,
+        score: evaluate(s2, side, ctx.weights) + bonus,
+      });
     }
     continuations.sort((a, b) => b.score - a.score);
-    for (const c of continuations.slice(0, 3)) {
-      outcomes.push({ state: c.state, move, skill: c.skill, card: c.card, quick: evaluate(c.state, side) });
+    let kept = continuations.slice(0, contKeep);
+    if (contKeep >= 2 && !kept.some((c) => !c.skill && !c.card)) {
+      kept = [...kept.slice(0, contKeep - 1), continuations.find((c) => !c.skill && !c.card)                       ];
+    }
+    for (const c of kept) {
+      outcomes.push({ state: c.state, move, skill: c.skill, card: c.card, quick: c.score, tactical });
     }
   }
   return outcomes.sort((a, b) => b.quick - a.quick);
 }
 
-/** Opponent's best reply value (from the opponent's perspective). */
-function opponentBest(state           , seed        )         {
-  if (state.phase === 'over') return evaluate(state, state.turn);
-  const opp = state.turn;
-  const outcomes = turnOutcomes(state, opp, 6, seed + 17, 1);
-  if (outcomes.length === 0) return evaluate(state, opp);
-  return Math.max(...outcomes.slice(0, 10).map((o) => evaluate(o.state, opp)));
+function widthAt(profile           , ply        )         {
+  const base = profile.width ?? 10;
+  return Math.max(5, base - ply * 3);
 }
+
+/** Quiescence: captures / shield breaks / promotions only, with stand-pat. */
+function quiescence(state           , alpha        , beta        , qDepth        , ctx           )         {
+  ctx.nodes++;
+  const side = state.turn;
+  if (state.phase === 'over') return evaluate(state, side, ctx.weights);
+  const standPat = evaluate(state, side, ctx.weights);
+  if (qDepth <= 0 || budgetHit(ctx)) return standPat;
+  if (standPat >= beta) return beta;
+  if (standPat > alpha) alpha = standPat;
+  const outcomes = turnOutcomes(state, 5, 1, ctx, true);
+  for (const outcome of outcomes) {
+    if (budgetHit(ctx)) break;
+    const score = outcome.state.phase === 'over'
+      ? evaluate(outcome.state, side, ctx.weights)
+      : -quiescence(outcome.state, -beta, -alpha, qDepth - 1, ctx);
+    if (score >= beta) return beta;
+    if (score > alpha) alpha = score;
+  }
+  return alpha;
+}
+
+/** Negamax alpha-beta; returns score from the side-to-move perspective. */
+function search(
+  state           , depth        , alpha        , beta        , ply        ,
+  profile           , ctx           ,
+)         {
+  ctx.nodes++;
+  const side = state.turn;
+  if (state.phase === 'over') {
+    const terminal = evaluate(state, side, ctx.weights);
+    // Prefer faster wins / slower losses.
+    return terminal > 0 ? terminal + depth * 1000 : terminal < 0 ? terminal - depth * 1000 : 0;
+  }
+  if (depth <= 0) return quiescence(state, alpha, beta, profile.quiescence, ctx);
+  if (budgetHit(ctx)) return evaluate(state, side, ctx.weights);
+  const outcomes = turnOutcomes(state, widthAt(profile, ply), 1, ctx);
+  if (outcomes.length === 0) return evaluate(state, side, ctx.weights);
+  let best = -Infinity;
+  for (const outcome of outcomes) {
+    if (budgetHit(ctx)) break;
+    const score = outcome.state.phase === 'over'
+      ? evaluate(outcome.state, side, ctx.weights) + depth * 1000
+      : -search(outcome.state, depth - 1, -beta, -alpha, ply + 1, profile, ctx);
+    if (score > best) best = score;
+    if (score > alpha) alpha = score;
+    if (alpha >= beta) {
+      const key = outcome.move.pieceId + '>' + outcome.move.toX + ',' + outcome.move.toY;
+      ctx.history.set(key, Math.min(400, (ctx.history.get(key) || 0) + depth * depth * 8));
+      break;
+    }
+  }
+  return best === -Infinity ? evaluate(state, side, ctx.weights) : best;
+}
+
+let replayCache   
+                                                       
+                                                                          
+         = null;
 
 /**
  * Play one full side turn. `aggression` kept for backward compatibility;
@@ -1501,44 +1912,618 @@ function aiTakeTurn(
 )         {
   const started = Date.now();
   const side = state.turn;
-  const prof            = profile ?? { depth: 2, blunder: 0, aggression, timeLimitMs: 800 };
-  // Search on a log-stripped copy; chosen events are re-applied to the real state.
+  const prof            = profile ?? {
+    depth: 2, blunder: 0, mistakeWindow: 0, aggression, timeLimitMs: 100,
+    width: 10, personality: { aggression, territory: 1, skill: 1 },
+    quiescence: 2, maxNodes: 4000,
+  };
+  // Search on a log-stripped copy; chosen events are re-applied to the real
+  // state so the event log stays intact (event sourcing).
   const searchRoot            = { ...state, log: [] };
-  const outcomes = turnOutcomes(searchRoot, side, prof.width ?? (prof.depth >= 2 ? 10 : 14), seed, prof.aggression);
+  const ctx            = {
+    weights: prof.personality, seed,
+    deadline: started + prof.timeLimitMs, maxNodes: prof.maxNodes,
+    nodes: 0, aborted: false, history: new Map(),
+  };
+  const outcomes = turnOutcomes(searchRoot, prof.width ?? 10, 2, ctx);
   if (outcomes.length === 0) {
-    return { state: applyEndTurn(state), move: null, skill: null, card: null, elapsedMs: Date.now() - started };
+    return {
+      state: applyEndTurn(state), move: null, skill: null, card: null,
+      elapsedMs: Date.now() - started, depthReached: 0, nodes: ctx.nodes,
+    };
   }
-  const ranked = outcomes.map((o) => {
-    let score = o.quick;
-    if (prof.depth >= 2 && o.state.phase !== 'over' && Date.now() - started < prof.timeLimitMs) {
-      score = -opponentBest(o.state, seed) + o.quick * 0.15;
+  // Repetition penalty: competent defence otherwise shuttles into
+  // adjudication. Replay the event log (standard games only; a setup game
+  // fails the final-hash check and is ignored) and penalise root outcomes
+  // that recreate a recent position.
+  const repeatPenalty = new Map                 ();
+  if (state.round >= 10 && state.log.length >= 8) {
+    try {
+      const hashOf = (st           )         => st.turn + '|' + st.pieces
+        .filter((q) => q.alive)
+        .map((q) => q.id + '@' + q.x + ',' + q.y + (q.shield ? 'S' : ''))
+        .join(' ') + '|' + st.terrain.map((row) => row.join('')).join('/');
+      // Incremental replay cache: consecutive AI turns in one game extend
+      // the same event log (identity-checked prefix), so only new events
+      // are applied instead of replaying the whole game every turn.
+      const cache = replayCache;
+      const prefixOk = cache && cache.difficulty === state.difficulty
+        && cache.cards === state.cardsEnabled && cache.seed === state.seed
+        && cache.events.length <= state.log.length
+        && cache.events.every((event, i) => event === state.log[i]);
+      let replayed = prefixOk && cache
+        ? cache.state
+        : createGame(state.difficulty, { cards: state.cardsEnabled, seed: state.seed });
+      const recent = prefixOk && cache ? cache.recent : new Map                ();
+      const from = prefixOk && cache ? cache.events.length : 0;
+      for (let i = from; i < state.log.length; i++) {
+        replayed = applyEvent(replayed, state.log[i]);
+        recent.set(hashOf(replayed), i);
+      }
+      replayCache = {
+        difficulty: state.difficulty, cards: state.cardsEnabled, seed: state.seed,
+        events: [...state.log], state: replayed, recent,
+      };
+      if (hashOf(replayed) === hashOf(state)) {
+        for (const outcome of outcomes) {
+          const at = recent.get(hashOf(outcome.state));
+          if (at !== undefined && at >= state.log.length - 16) {
+            repeatPenalty.set(outcome, (at >= state.log.length - 8 ? 160 : 80) * (state.round >= 20 ? 2 : 1));
+          }
+        }
+      }
+    } catch { replayCache = null; /* setup/content game: play on */ }
+  }
+  // Iterative deepening: each completed iteration reorders the root for the
+  // next (better alpha-beta cutoffs); a budget abort keeps the previous
+  // iteration's ranking instead of a half-searched one.
+  let ranked = outcomes.map((outcome) => ({
+    outcome, score: outcome.quick - (repeatPenalty.get(outcome) || 0),
+  }));
+  let depthReached = 0;
+  for (let depth = Math.max(1, prof.depth - 1); depth <= prof.depth; depth++) {
+    if (Date.now() > ctx.deadline || ctx.nodes >= ctx.maxNodes) break;
+    ctx.aborted = false;
+    let alpha = -Infinity;
+    const iteration                                        = [];
+    for (const entry of ranked) {
+      if (budgetHit(ctx)) break;
+      const outcome = entry.outcome;
+      // Principal-variation search at the root: first line full window,
+      // the rest null-window probes with an exact re-search only when a
+      // probe beats alpha. (Feeding -alpha as beta without the null
+      // window would turn fail-hard bounds into fake mate scores.)
+      let score        ;
+      if (outcome.state.phase === 'over') {
+        score = evaluate(outcome.state, side, ctx.weights) + depth * 1000;
+      } else if (depth === 1 && prof.quiescence === 0) {
+        score = evaluate(outcome.state, side, ctx.weights);
+      } else if (alpha === -Infinity) {
+        score = -search(outcome.state, depth - 1, -Infinity, Infinity, 1, prof, ctx);
+      } else {
+        score = -search(outcome.state, depth - 1, -alpha - 1, -alpha, 1, prof, ctx);
+        if (score > alpha && !ctx.aborted) {
+          score = -search(outcome.state, depth - 1, -Infinity, -alpha, 1, prof, ctx);
+        }
+      }
+      iteration.push({ outcome, score: score - (repeatPenalty.get(outcome) || 0) });
+      if (score > alpha) alpha = score;
+      if (alpha > MATE / 2) {
+        // Forced core kill: nothing later can beat it at this depth.
+        for (const rest of ranked.slice(iteration.length)) {
+          iteration.push({ outcome: rest.outcome, score: -Infinity });
+        }
+        break;
+      }
     }
-    return { outcome: o, score };
-  }).sort((a, b) => b.score - a.score);
-
+    if (ctx.aborted || iteration.length < ranked.length) break;
+    ranked = iteration.sort((a, b) => b.score - a.score);
+    depthReached = depth;
+    if (ranked[0].score > MATE / 2) break; // forced core kill found
+  }
   let pick = ranked[0];
-  // Deterministic blunders for lower difficulties: sometimes take a worse line.
-  if (prof.blunder > 0 && ranked.length > 3 && jitter(seed * 31 + state.turnIndex, 7) < prof.blunder) {
-    const idx = 2 + Math.floor(jitter(seed * 57 + state.turnIndex, 11) * Math.min(4, ranked.length - 2));
-    pick = ranked[idx];
+  // Soft mistake (lower difficulties): occasionally take a near-best line
+  // within the centipawn window. The window bound is the whole point: the
+  // AI may drift positionally, but it never hangs a piece for free and
+  // never declines a forced win.
+  if (prof.blunder > 0 && ranked.length > 2 && pick.score < MATE / 2
+    && jitter(seed * 31 + state.turnIndex, 7) < prof.blunder) {
+    const nearBest = ranked.filter((r) => pick.score - r.score <= prof.mistakeWindow);
+    if (nearBest.length > 1) {
+      const idx = 1 + Math.floor(jitter(seed * 57 + state.turnIndex, 11) * (nearBest.length - 1));
+      const candidate = nearBest[idx];
+      // Root probe scores are bounds, not exact values: re-search the
+      // candidate full-window and only accept it inside the window.
+      ctx.aborted = Date.now() > ctx.deadline - 5;
+      const exact = ctx.aborted ? -Infinity : candidate.outcome.state.phase === 'over'
+        ? candidate.score
+        : -search(candidate.outcome.state, Math.max(0, depthReached - 1),
+          -Infinity, Infinity, 1, prof, ctx);
+      if (!ctx.aborted && pick.score - exact <= prof.mistakeWindow) pick = candidate;
+    }
   }
   const { move, skill, card } = pick.outcome;
-  // Re-apply the chosen line to the real state so the event log is intact.
   let real = applyLegalMove(state, move);
   if (real.phase !== 'over') {
     if (skill) real = applyLegalSkill(real, skill);
     else if (card) real = applyLegalCard(real, card);
     else real = applyEndTurn(real);
   }
-  return { state: real, move, skill, card, elapsedMs: Date.now() - started };
+  return {
+    state: real, move, skill, card,
+    elapsedMs: Date.now() - started, depthReached, nodes: ctx.nodes,
+  };
 }
 
+// 《審判庭棋局》零猜測戰術預覽核心（階段 D）。
+// Pure trial computation: every preview runs the engine's pure apply*
+// functions on the current state and diffs before/after. The real game
+// state is never mutated (applyMove/applySkill/applyCard clone first),
+// so hovering a destination cannot change the game. No DOM here: the web
+// layer (web/modules/preview.ts) renders ghosts/arrows/badges from this
+// data, and unit tests import this file directly with setup scenarios.
+
+             
+                                                                 
+                     
+
+                                                     
+                          
+                                                                          
+                                                         
+                                                                
+                
+ 
+                         
+                                                                  
+                                                         
+                                
+ 
+                           
+                                                             
+                                                                         
+                       
+ 
+                                                                                     
+                                  
+                                  
+                
+                  
+                  
+                    
+                  
+                      
+                                    
+                                         
+                                             
+                  
+ 
+
+const pvCoord = (x        , y        )         => 'abcdefgh'[x] + (8 - y);
+const pvName = (p       )         => PIECE_NAMES[p.side][p.type];
+const TERRAIN_ZH                          = { light: '燈光', sea: '海水', normal: '石板' };
+/** Engine labels embed raw "x,y"; show chess coordinates instead. */
+function pvDisplayLabel(label        )         {
+  return label.replace(/\b([0-7]),([0-7])\b/g, (_m, x, y) => pvCoord(Number(x), Number(y)));
+}
+
+/**
+ * Enemy recapture threats on the defender's pieces, computed with the
+ * engine's own legalMoves for the enemy side on the trial state.
+ * Trapped enemy pieces are excluded by legalMoves itself; a shielded
+ * core shows as a shield-break threat, not a kill. Skill push/pull
+ * follow-ups are NOT included (callers state that assumption in text).
+ */
+function previewThreatsAfter(after           , defender      )             {
+  if (after.winner || after.phase === 'over') return [];
+  const enemy = otherSide(defender);
+  const seen = new Set        ();
+  const threats             = [];
+  for (const m of legalMoves(after, enemy)) {
+    if (!m.captureId) continue;
+    const victim = getPiece(after, m.captureId);
+    const attacker = getPiece(after, m.pieceId);
+    if (!victim || !attacker || victim.side !== defender) continue;
+    const key = victim.id + '|' + attacker.id;
+    if (seen.has(key)) continue; // promotion / hunter-extra variants
+    seen.add(key);
+    threats.push({
+      x: victim.x, y: victim.y, victimId: victim.id, victimName: pvName(victim),
+      attackerId: attacker.id, attackerName: pvName(attacker),
+      fromX: attacker.x, fromY: attacker.y,
+      shieldBreak: victim.type === 'king' && victim.shield,
+    });
+  }
+  const rank = (t          )         => {
+    const v = getPiece(after, t.victimId);
+    const values                                = { pawn: 1, knight: 3, bishop: 3, rook: 5, queen: 9, king: 99 };
+    return v ? values[v.type] : 0;
+  };
+  return threats.sort((a, b) => rank(b) - rank(a));
+}
+
+                      
+                  
+                         
+                          
+                     
+ 
+
+function pvDiff(before           , after           , opts            )   
+                                                      
+                                                         
+  {
+  const chips           = [];
+  const ghosts            = [];
+  const traps           = [];
+  const beforeById = new Map(before.pieces.map((p) => [p.id, p]));
+
+  // --- displaced / summoned pieces -> ghosts with final landing cells ---
+  const displaced = after.pieces.filter((p) => {
+    if (!p.alive) return false;
+    const b = beforeById.get(p.id);
+    return !b || b.x !== p.x || b.y !== p.y || b.type !== p.type;
+  });
+  const swapped = new Set        ();
+  for (const p of displaced) {
+    const b = beforeById.get(p.id);
+    if (!b) continue;
+    const partner = displaced.find((q) => {
+      const qb = beforeById.get(q.id);
+      return q.id !== p.id && qb && qb.x === p.x && qb.y === p.y && b.x === q.x && b.y === q.y;
+    });
+    if (partner) { swapped.add(p.id); swapped.add(partner.id); }
+  }
+  for (const p of displaced) {
+    const b = beforeById.get(p.id);
+    if (!b) {
+      ghosts.push({
+        pieceId: p.id, side: p.side, type: p.type, trait: p.trait,
+        fromX: p.x, fromY: p.y, toX: p.x, toY: p.y, kind: 'summon',
+        label: '召喚落點：' + pvName(p) + ' ' + pvCoord(p.x, p.y),
+      });
+      continue;
+    }
+    const kind                  = swapped.has(p.id) ? 'swap'
+      : p.id === opts.actorId ? 'move'
+      : p.side !== opts.actorSide ? 'push'
+      : (b.type === 'rook' && opts.actorId && getPiece(before, opts.actorId)?.type === 'king') ? 'castle'
+      : 'ally';
+    const verb = kind === 'swap' ? '交換至' : kind === 'push' ? '被推/拉至'
+      : kind === 'castle' ? '易位至' : kind === 'ally' ? '位移至' : '最終落點';
+    ghosts.push({
+      pieceId: p.id, side: p.side, type: p.type, trait: p.trait,
+      fromX: b.x, fromY: b.y, toX: p.x, toY: p.y, kind,
+      label: pvName(p) + ' ' + pvCoord(b.x, b.y) + ' ' + verb + ' ' + pvCoord(p.x, p.y),
+    });
+    if (b.type !== p.type) {
+      chips.push({ cls: 'pv-chip-grow', text: (p.side === 'seaborn' && b.type === 'pawn' ? '進化：' : '升變：') + PIECE_NAMES[p.side][b.type] + '→' + pvName(p) });
+    }
+  }
+  if (ghosts.length) {
+    chips.push({ cls: 'pv-chip-final', text: '最終落點：' + ghosts.map((g) => g.label).join('；') });
+  }
+
+  // --- captures / shield / winner ---
+  const lateTransition = before.round < lateGameRoundFor(before.difficulty)
+    && after.round >= lateGameRoundFor(after.difficulty);
+  for (const p of after.pieces) {
+    const b = beforeById.get(p.id);
+    if (!b) continue;
+    if (b.alive && !p.alive) {
+      chips.push({ cls: 'pv-chip-capture', text: '吃子：' + pvName(p) + ' ' + pvCoord(b.x, b.y) + ' 被吃' });
+      if (p.side === 'tribunal' && p.type === 'queen') {
+        chips.push({ cls: 'pv-chip-warn', text: '艾麗妮倒下：燈火 -2（已計入下方資源變化）' });
+      }
+    }
+    if (b.alive && p.alive && b.type === 'king' && b.shield !== p.shield && !lateTransition) {
+      chips.push(p.shield
+        ? { cls: 'pv-chip-shield', text: '護盾恢復：' + pvName(p) + ' 核心護盾回來了' }
+        : { cls: 'pv-chip-shield', text: '破盾：' + pvName(p) + ' 護盾碎裂，攻擊者停在原地不前進' });
+    }
+    if (b.alive && p.alive && !b.marked && p.marked) {
+      chips.push({ cls: 'pv-chip-warn', text: '標記：' + pvName(p) + ' 被標記（被吃額外 +1 資源、受困加倍）' });
+    }
+  }
+  if (lateTransition) {
+    chips.push({ cls: 'pv-chip-warn', text: '滿潮決戰開始：雙方核心護盾消散且無法恢復' });
+  }
+  if (after.winner && !before.winner) {
+    chips.push({
+      cls: 'pv-chip-win',
+      text: after.winner === opts.actorSide
+        ? '本步直接獲勝：' + (after.endReason || '擊破核心')
+        : '對局結束：' + (after.endReason || ''),
+    });
+  }
+
+  // --- trap outcomes: trapped / negated (brave, guardian, formation) / rescued ---
+  // A negation is visible in the trial state as a traitUsed flip; attribute
+  // it in the engine's own order (brave self -> guardian ally -> pawn
+  // formation) so the preview names the exact reason, never a guess.
+  const flips = after.pieces.filter((p) => {
+    const b = beforeById.get(p.id);
+    return b && !b.traitUsed && p.traitUsed;
+  });
+  const usedFlips = new Set        ();
+  for (const p of after.pieces) {
+    const b = beforeById.get(p.id);
+    if (!b || !p.alive) continue;
+    if (b.trappedUntil >= 0 && p.trappedUntil === -1) {
+      traps.push({
+        pieceId: p.id, name: pvName(p), side: p.side, x: p.x, y: p.y,
+        outcome: 'rescued', reason: '解除受困', turns: 0,
+      });
+      chips.push({ cls: 'pv-chip-safe', text: '解除受困：' + pvName(p) + ' ' + pvCoord(p.x, p.y) + ' 下回合可行動' });
+      continue;
+    }
+    const hostile = after.terrain[p.y][p.x] === hostileTerrain(p.side);
+    const moved = b.x !== p.x || b.y !== p.y;
+    const covered = before.terrain[p.y][p.x] !== after.terrain[p.y][p.x];
+    const wasTrapped = willBeTrapped(before, b);
+    const nowTrapped = willBeTrapped(after, p);
+    if (nowTrapped && (!wasTrapped || p.trappedUntil > b.trappedUntil)) {
+      const nextOwn = p.side === after.turn ? after.turnIndex : after.turnIndex + 1;
+      const turns = Math.max(1, Math.round((p.trappedUntil - nextOwn) / 2) + 1);
+      traps.push({
+        pieceId: p.id, name: pvName(p), side: p.side, x: p.x, y: p.y,
+        outcome: 'trapped', reason: '落入' + TERRAIN_ZH[after.terrain[p.y][p.x]], turns,
+      });
+      chips.push({
+        cls: 'pv-chip-trap',
+        text: '受困：' + pvName(p) + ' 落入' + TERRAIN_ZH[after.terrain[p.y][p.x]] + ' ' + pvCoord(p.x, p.y)
+          + (turns >= 2 ? '，受困兩回合（標記加倍）' : '，下個' + (p.side === opts.actorSide ? '我方' : '對方') + '回合不能移動/技能'),
+      });
+      continue;
+    }
+    if (!hostile || !(moved || covered || p.id === opts.targetId)) continue;
+    if (wasTrapped && nowTrapped) {
+      traps.push({
+        pieceId: p.id, name: pvName(p), side: p.side, x: p.x, y: p.y,
+        outcome: 'already', reason: '原已受困，不疊加', turns: 1,
+      });
+      chips.push({ cls: 'pv-chip-trap', text: '受困不疊加：' + pvName(p) + ' 原已受困，仍跳過下回合' });
+      continue;
+    }
+    // Hostile landing but not trapped -> an immunity must have fired.
+    const selfFlip = flips.find((f) => f.id === p.id && !usedFlips.has(f.id));
+    const guardianFlip = flips.find((f) => f.id !== p.id && !usedFlips.has(f.id)
+      && f.side === p.side && f.trait === 'guardian'
+      && Math.abs(f.x - p.x) <= 1 && Math.abs(f.y - p.y) <= 1);
+    let reason = '';
+    if (selfFlip && p.trait === 'brave') { reason = '勇敢特性抵消（一次性，本次消耗）'; usedFlips.add(selfFlip.id); }
+    else if (guardianFlip) { reason = '相鄰友軍 ' + pvName(guardianFlip) + ' 的守護抵消（一次性，本次消耗）'; usedFlips.add(guardianFlip.id); }
+    else if (selfFlip && p.side === 'tribunal' && p.type === 'pawn') { reason = '守夜人結陣抵消（相鄰有友軍，一次性，本次消耗）'; usedFlips.add(selfFlip.id); }
+    if (reason) {
+      traps.push({
+        pieceId: p.id, name: pvName(p), side: p.side, x: p.x, y: p.y,
+        outcome: 'negated', reason, turns: 0,
+      });
+      chips.push({
+        cls: 'pv-chip-negated',
+        text: '免疫抵消：' + pvName(p) + ' 落入' + TERRAIN_ZH[after.terrain[p.y][p.x]] + ' ' + pvCoord(p.x, p.y)
+          + ' 不受困 — ' + reason,
+      });
+    }
+  }
+  // Safe-landing chips for every ghost without a trap outcome (zero guess:
+  // say explicitly that the landing square does not trap).
+  for (const g of ghosts) {
+    if (traps.some((t) => t.pieceId === g.pieceId)) continue;
+    const terrain = after.terrain[g.toY][g.toX];
+    chips.push({
+      cls: 'pv-chip-safe',
+      text: (g.side === opts.actorSide ? '落點安全：' : '對手落點：') + pvName(getPiece(after, g.pieceId)         )
+        + ' ' + pvCoord(g.toX, g.toY) + ' ' + TERRAIN_ZH[terrain] + '，不受困',
+    });
+  }
+
+  // --- terrain / tide forecast ---
+  const terrainChanges                    = [];
+  for (let y = 0; y < 8; y++) {
+    for (let x = 0; x < 8; x++) {
+      if (before.terrain[y][x] !== after.terrain[y][x]) {
+        terrainChanges.push({ x, y, from: before.terrain[y][x], to: after.terrain[y][x] });
+      }
+    }
+  }
+  for (const c of terrainChanges) {
+    chips.push({
+      cls: 'pv-chip-terrain',
+      text: '領地：' + pvCoord(c.x, c.y) + ' ' + TERRAIN_ZH[c.from] + '→' + TERRAIN_ZH[c.to],
+    });
+  }
+  const tideBefore = before.pendingTide ? before.pendingTide.x + ',' + before.pendingTide.y : '';
+  const tideAfter = after.pendingTide ? after.pendingTide.x + ',' + after.pendingTide.y : '';
+  if (tideAfter && tideAfter !== tideBefore && after.pendingTide) {
+    chips.push({
+      cls: 'pv-chip-terrain',
+      text: '領地預告：下一輪 ' + pvCoord(after.pendingTide.x, after.pendingTide.y)
+        + ' 將向' + (after.pendingTide.side === 'tribunal' ? '燈光' : '海水') + '推進',
+    });
+  }
+
+  // --- resources (net, after cost and every gain) ---
+  for (const side of ['tribunal', 'seaborn']          ) {
+    const delta = after.resources[side] - before.resources[side];
+    if (delta !== 0) {
+      chips.push({
+        cls: 'pv-chip-resource',
+        text: (side === 'tribunal' ? '燈火' : '潮力') + ' ' + before.resources[side] + '→' + after.resources[side]
+          + '（' + (delta > 0 ? '+' : '') + delta + '）',
+      });
+    }
+  }
+
+  // --- enemy recapture threats on the trial state ---
+  const threats = previewThreatsAfter(after, opts.actorSide);
+  if (!after.winner) {
+    if (threats.length) {
+      chips.push({
+        cls: 'pv-chip-threat',
+        text: '反吃威脅：' + threats.map((t) => t.victimName + ' ' + pvCoord(t.x, t.y)
+          + ' ← ' + t.attackerName + ' ' + pvCoord(t.fromX, t.fromY)
+          + (t.shieldBreak ? '（破盾）' : '')).join('；'),
+      });
+    } else {
+      chips.push({ cls: 'pv-chip-safe', text: '無反吃威脅：敵方下回合移動吃不到我方任何棋子' });
+    }
+  }
+  void opts.threatLine;
+  return { chips, ghosts, traps, threats, terrainChanges };
+}
+
+function pvFinish(
+  kind                         , title        , lines          ,
+  diff                           , rangeCells                            ,
+  focusCell                                 , headChips           = [],
+)                  {
+  const chips = [...headChips, ...diff.chips];
+  return {
+    kind, title, chips, lines,
+    ghosts: diff.ghosts, traps: diff.traps, threats: diff.threats,
+    terrainChanges: diff.terrainChanges, rangeCells, focusCell,
+    summary: chips.slice(0, 3).map((c) => c.text).join('｜'),
+  };
+}
+
+/**
+ * Preview a move destination. `moves` are every legal variant landing on
+ * that square (promotion choices / hunter extra-step choices); the trial
+ * uses the base variant and the notes name the still-open choices.
+ * Returns null for a stale/illegal variant instead of throwing.
+ */
+function buildMovePreview(before           , moves        )                         {
+  if (!moves.length) return null;
+  const primary = moves.find((m) => m.extraToX === null && (!m.promoteTo || m.promoteTo === 'knight'))
+    || moves.find((m) => m.extraToX === null) || moves[0];
+  const piece = getPiece(before, primary.pieceId);
+  if (!piece) return null;
+  let after           ;
+  try {
+    after = applyMove(before, {
+      kind: 'move', pieceId: primary.pieceId, toX: primary.toX, toY: primary.toY,
+      promoteTo: primary.promoteTo || undefined,
+      extraToX: primary.extraToX ?? undefined, extraToY: primary.extraToY ?? undefined,
+    });
+  } catch { return null; }
+  const lines = ['反吃評估：假設你放完技能或直接結束回合，算敵方下回合的移動吃子（不含敵方技能推/拉）。'];
+  const rangeCells                             = [];
+  const promos = moves.filter((m) => m.promoteTo);
+  if (promos.length > 1) {
+    lines.push('升變三選一（' + promos.map((m) => PIECE_NAMES[piece.side][m.promoteTo                 ]).join('／')
+      + '）：落點與資源相同，預覽以' + PIECE_NAMES[piece.side][primary.promoteTo                 ] + '試算，點選後再選形態。');
+  }
+  const extras = moves.filter((m) => m.extraToX !== null);
+  if (extras.length) {
+    for (const m of extras) rangeCells.push({ x: m.extraToX          , y: m.extraToY           });
+    lines.push('獵手連跳：吃子後可再步進至 ' + extras.map((m) => pvCoord(m.extraToX          , m.extraToY          )).join('／')
+      + ' 或不連跳，點選後選擇；預覽先以不連跳試算。');
+  }
+  const victim = primary.captureId ? getPiece(before, primary.captureId) : null;
+  const title = '移動預覽：' + pvName(piece) + ' ' + pvCoord(primary.fromX, primary.fromY)
+    + '→' + pvCoord(primary.toX, primary.toY)
+    + (victim ? ' 吃' + pvName(victim) : '') + (primary.castle ? ' 易位' : '');
+  const diff = pvDiff(before, after, {
+    actorSide: piece.side, actorId: piece.id, targetId: primary.captureId, threatLine: lines[0],
+  });
+  return pvFinish('move', title, lines, diff, rangeCells, { x: primary.toX, y: primary.toY });
+}
+
+/** Preview one skill action: cost/cooldown, range, final landings, traps, threats. */
+function buildSkillPreview(before           , action             )                         {
+  const piece = getPiece(before, action.pieceId);
+  if (!piece) return null;
+  let after           ;
+  try {
+    after = applySkill(before, {
+      kind: 'skill', pieceId: action.pieceId,
+      targetPieceId: action.targetPieceId || undefined,
+      targetX: action.targetX ?? undefined, targetY: action.targetY ?? undefined,
+    });
+  } catch { return null; }
+  const def = SKILL_DEFS[piece.side][piece.type];
+  const rangeCells                             = [];
+  for (const a of legalSkills(before).filter((k) => k.pieceId === action.pieceId)) {
+    if (a.targetX !== null && a.targetY !== null) rangeCells.push({ x: a.targetX, y: a.targetY });
+    else if (a.targetPieceId) {
+      const tp = getPiece(before, a.targetPieceId);
+      if (tp) rangeCells.push({ x: tp.x, y: tp.y });
+    }
+  }
+  const focus = action.targetX !== null && action.targetY !== null
+    ? { x: action.targetX, y: action.targetY }
+    : action.targetPieceId
+      ? (() => { const tp = getPiece(before, action.targetPieceId); return tp ? { x: tp.x, y: tp.y } : null; })()
+      : { x: piece.x, y: piece.y };
+  const resource = piece.side === 'tribunal' ? '燈火' : '潮力';
+  const head           = [{
+    cls: 'pv-chip-cost',
+    text: '成本 ' + resource + ' ' + action.cost + '（現有 ' + before.resources[piece.side] + '）· 冷卻 ' + action.cooldown + ' 回合',
+  }];
+  const lines = [
+    '「' + def.name + '」' + def.desc + '。施放後結束本回合。影響範圍：棋盤高亮 '
+      + rangeCells.length + ' 格為此技能全部可選目標，幽靈小人為最終落點。',
+    '反吃評估：施放後即輪到敵方，算敵方下回合的移動吃子（不含敵方技能推/拉）。',
+  ];
+  const diff = pvDiff(before, after, {
+    actorSide: piece.side, actorId: piece.id, targetId: action.targetPieceId, threatLine: lines[1],
+  });
+  return pvFinish('skill', '技能預覽：' + pvDisplayLabel(action.label), lines, diff, rangeCells, focus, head);
+}
+
+/** Preview one judgment-card action with the same zero-guess diff. */
+function buildCardPreview(before           , action            )                         {
+  let after           ;
+  try {
+    after = applyCard(before, {
+      kind: 'card', cardId: action.cardId,
+      targetPieceId: action.targetPieceId || undefined,
+      targetX: action.targetX ?? undefined, targetY: action.targetY ?? undefined,
+    });
+  } catch { return null; }
+  const def = CARD_DEFS.find((d) => d.id === action.cardId);
+  const rangeCells                             = [];
+  for (const a of legalCards(before).filter((k) => k.cardId === action.cardId)) {
+    if (a.targetX !== null && a.targetY !== null) rangeCells.push({ x: a.targetX, y: a.targetY });
+    else if (a.targetPieceId) {
+      const tp = getPiece(before, a.targetPieceId);
+      if (tp) rangeCells.push({ x: tp.x, y: tp.y });
+    }
+  }
+  const focus = action.targetX !== null && action.targetY !== null
+    ? { x: action.targetX, y: action.targetY }
+    : action.targetPieceId
+      ? (() => { const tp = getPiece(before, action.targetPieceId); return tp ? { x: tp.x, y: tp.y } : null; })()
+      : null;
+  const resource = before.turn === 'tribunal' ? '燈火' : '潮力';
+  const head           = [{
+    cls: 'pv-chip-cost',
+    text: '成本 ' + resource + ' ' + CARD_COST + '（現有 ' + before.resources[before.turn] + '）',
+  }];
+  const lines = [
+    '「' + action.cardName + '」' + (def ? def.desc : '') + '。打出後結束本回合。影響範圍：棋盤高亮 '
+      + rangeCells.length + ' 格為此卡全部可選目標，幽靈小人為最終落點。',
+    '反吃評估：打出後即輪到敵方，算敵方下回合的移動吃子（不含敵方技能推/拉）。',
+  ];
+  const diff = pvDiff(before, after, {
+    actorSide: before.turn, actorId: null, targetId: action.targetPieceId, threatLine: lines[1],
+  });
+  return pvFinish('card', '判令卡預覽：' + pvDisplayLabel(action.label), lines, diff, rangeCells, focus, head);
+}
+
+// web/modules/state.ts — concatenation unit of the web bundle (see scripts/build-web.mjs).
+// Modules share one scope in bundle order; this file is not loaded directly
+// (ES modules would fail under file:// CORS), bundle.js is the artifact.
+// global state, settings, small helpers.
 // Symbol frontend with original CSS art. No images, no framework, zero dependencies.
 // Bundled with the engine + AI by scripts/build-web.mjs into web/bundle.js.
 // Modes: offline solo (file:// works), cloud solo (server save + server AI),
 // online room (WebSocket, server validates every step).
-                                                                                                              
+                                                                                                                     
 
+
+                                                         
 
 
 
@@ -1575,9 +2560,9 @@ let history              = [];
 let lineText = '';
 let settings = {
   hints: true, lines: true, anim: true,
-  voice: false, subtitle: true, voiceVol: 80, sfxVol: 70,
-  music: false, musicVol: 50, view25: true, ambience: true, reduced: false,
-  theme: 'terminal', userViewChoice: false, fxLevel: 'high', fxUserChoice: false,
+  voice: false, subtitle: true, masterVol: 80, voiceVol: 80, sfxVol: 70,
+  music: false, musicVol: 40, view25: true, ambience: true, reduced: false,
+  theme: 'terminal', linePack: 'lines-default', userViewChoice: false, fxLevel: 'high', fxUserChoice: false,
 };
 let winnerSide              = null; // server winner (resign may not set state.winner)
 let endReasonText                = null;
@@ -1619,6 +2604,23 @@ let socketIntentionalClose = false;
 let onlineLobbyKey = '';
 let onlineMatchbarKey = '';
 let settlementRenderKey = '';
+// Stage E growth loop state: pre-game snapshot, settlement feedback,
+// same-mode restart spec, shop preview, last server reward rows.
+let growthSnapshot   
+                                                    
+                                                                                             
+                                
+                                 
+                                          
+         = null;
+let settlementFeedback      = null;
+let lastGameSpec   
+                                                                
+                                                                 
+         = null;
+let lastGameRewards                                                                = null;
+let previewThemeId                = null;
+let previewItem      = null;
 let soundOn = false; // WebAudio effects are opt-in, default off
 let audioCtx      = null;
 let replayData                                                                                          = null;
@@ -1630,7 +2632,7 @@ const TUTORIAL_TEXT = [
   '教學 4/4 擊破核心：護盾擋第一次攻擊。自由對弈，擊破深海之心。',
 ];
 function say(trigger        )       {
-  if (settings.lines) lineText = '艾麗妮：「' + pickLine(trigger, state.turnIndex + state.round) + '」';
+  if (settings.lines) lineText = '艾麗妮：「' + pickLine(trigger, state.turnIndex + state.round, settings.linePack) + '」';
   playVoice(trigger);
 }
 function effectiveWinner()              { return winnerSide ?? state.winner; }
@@ -1649,7 +2651,484 @@ function setFx(x        , y        , kind        , side = 'tribunal', skill = ''
   fxFresh = true;
 }
 
+// web/modules/timeline.ts — concatenation unit of the web bundle (see scripts/build-web.mjs).
+// Modules share one scope in bundle order; this file is not loaded directly
+// (ES modules would fail under file:// CORS), bundle.js is the artifact.
+// Action Sequencer 演出規劃（純函數，無 DOM）：吃引擎事件流，不吃狀態差異。
+// 觸發單位是 GameEvent；每個事件以 (before, event, after) 三元組推導演出
+// 後果（吃子/破盾/受困/免疫/潮汐/升變/召喚/推拉…）。after 由 sequencer 以
+// applyEvent 逐事件折疊事件流得到，本地/AI/連線/回放/觀戰共用同一管線；
+// 重連/載入存檔不進佇列（見 sequencer.ts seqFromAdopt 的水位線規則）。
+// 開閉原則：新技能/判令卡特效只加 SEQ_SKILL_FX / SEQ_CARD_FX 資料列，
+// 新後果類型以 registerSeqBeatRule 註冊規則，皆不改規劃核心與播放器。
 
+/** 每步演出總時長預算（1x 速度）；規劃器強制縮放至預算內。 */
+const SEQ_BUDGET_MS = 900;
+
+                                                                                     
+                    
+                                                           
+                                                         
+                                                                          
+ 
+                                                                                                     
+                                                                        
+                   
+                                                                      
+                                                 
+                                             
+                                 
+                                                                   
+                                                                          
+                                                        
+                                                  
+                                                                
+                                                                          
+                 
+                                                 
+                                                         
+                                                                              
+ 
+                  
+                                                                           
+                                                      
+                                                                
+                       
+ 
+
+// 技能特效註冊表：key = side-type。新技能演出 = 加一列資料（fx 粒子種類 +
+// 可選浮動字），不改 sequencer 核心。fxKind 對應 spawnBoardFx / cell fx 類別。
+const SEQ_SKILL_FX                                                   = {
+  'tribunal-pawn': { fx: 'skill' }, // 解除受困浮動字由 status 規則負責
+  'tribunal-knight': { fx: 'skill' },
+  'tribunal-bishop': { fx: 'skill' }, // 標記浮動字由 status 規則負責
+  'tribunal-rook': { fx: 'skill' },
+  'tribunal-queen': { fx: 'skill' },
+  'tribunal-king': { fx: 'skill' },
+  'seaborn-pawn': { fx: 'skill' },
+  'seaborn-knight': { fx: 'skill' },
+  'seaborn-bishop': { fx: 'skill', floater: '深海牽引' },
+  'seaborn-rook': { fx: 'skill', floater: '潮汐衝擊' },
+  'seaborn-queen': { fx: 'skill' },
+  'seaborn-king': { fx: 'skill' }, // 護盾恢復浮動字由 status 規則負責
+};
+// 判令卡特效註冊表：key = cardId，未登錄者走通用 card 演出。
+const SEQ_CARD_FX                                                   = {
+  'lantern-oil': { fx: 'card' },
+  'bright-verdict': { fx: 'card' },
+  'rescue-order': { fx: 'card' },
+  'holy-shield': { fx: 'card' },
+  'ebb-order': { fx: 'card', floater: '退潮令' },
+  'mark-order': { fx: 'card' },
+  'reinforcement': { fx: 'card' },
+  'cooldown-reset': { fx: 'card', floater: '冷卻重置' },
+  'steal-resource': { fx: 'card' },
+  'bind-verdict': { fx: 'card' }, // 受困/免疫抵消浮動字由 status 規則負責
+  'swap-order': { fx: 'card', floater: '移形換位' },
+  'tide-reroute': { fx: 'card' },
+};
+
+function seqTag(plan         , tag        )       {
+  if (!plan.tags.includes(tag)) plan.tags.push(tag);
+}
+function seqFloater(plan         , text        , side      , x        , y        , tone = '')       {
+  if (plan.floaters.length >= 4) return;
+  if (plan.floaters.some((f) => f.text === text && f.x === x && f.y === y)) return;
+  plan.floaters.push({ text, side, x, y, tone });
+  seqTag(plan, 'floater');
+}
+function seqRipple(plan         , x        , y        , side      )       {
+  if (plan.ripples.length >= 4) return;
+  if (plan.ripples.some((r) => r.x === x && r.y === y)) return;
+  plan.ripples.push({ x, y, side });
+  seqTag(plan, 'ripple');
+}
+function seqBanner(plan         , en        , zh        , side      )       {
+  plan.banner = { en, zh, side };
+  seqTag(plan, 'banner');
+}
+
+// ---- 演出規則註冊表：每條規則只負責一種後果，規劃核心依序套用。 ----
+                                                                                 
+const SEQ_BEAT_RULES                = [];
+function registerSeqBeatRule(rule             )       { SEQ_BEAT_RULES.push(rule); }
+
+// 移動本體：滑行（含獵手連跳 via 點）、破盾突刺（攻擊者不進格，突刺後退回）。
+registerSeqBeatRule({
+  id: 'move-glide',
+  apply(ctx, plan) {
+    if (ctx.event.kind !== 'move' || !ctx.actorBefore || !ctx.actorAfter) return;
+    const ev = ctx.event;
+    plan.originX = ctx.actorBefore.x; plan.originY = ctx.actorBefore.y;
+    plan.destX = ev.toX; plan.destY = ev.toY;
+    plan.focusX = ev.toX; plan.focusY = ev.toY;
+    const target = ctx.before.pieces.find((p) => p.alive && p.x === ev.toX && p.y === ev.toY && p.id !== ev.pieceId);
+    const shieldBreak = !!(target && target.type === 'king' && target.shield &&
+      ctx.actorAfter.x === ctx.actorBefore.x && ctx.actorAfter.y === ctx.actorBefore.y);
+    if (shieldBreak && target) {
+      plan.kind = 'shieldbreak'; plan.fxKind = 'shieldbreak';
+      plan.hitstopMs = 60; plan.shake = 'sm'; plan.screenFxKind = 'shieldbreak';
+      plan.glides.push({
+        pieceId: ev.pieceId, side: ctx.actorBefore.side, type: ctx.actorBefore.type,
+        trait: ctx.actorBefore.trait, fromX: ctx.actorBefore.x, fromY: ctx.actorBefore.y,
+        toX: target.x, toY: target.y, viaX: null, viaY: null, lunge: true, mask: true,
+      });
+      seqFloater(plan, '護盾碎裂', plan.actorSide, target.x, target.y, 'break');
+      seqTag(plan, 'shieldbreak'); seqTag(plan, 'glide');
+      return;
+    }
+    const via = ev.extraToX !== undefined && ev.extraToY !== undefined &&
+      (ctx.actorAfter.x !== ev.toX || ctx.actorAfter.y !== ev.toY);
+    plan.glides.push({
+      pieceId: ev.pieceId, side: ctx.actorBefore.side, type: ctx.actorBefore.type,
+      trait: ctx.actorBefore.trait, fromX: ctx.actorBefore.x, fromY: ctx.actorBefore.y,
+      toX: ctx.actorAfter.x, toY: ctx.actorAfter.y,
+      viaX: via ? ev.toX : null, viaY: via ? ev.toY : null, lunge: false, mask: true,
+    });
+    plan.destX = ctx.actorAfter.x; plan.destY = ctx.actorAfter.y;
+    plan.focusX = ctx.actorAfter.x; plan.focusY = ctx.actorAfter.y;
+    if (Math.abs(ev.toX - ctx.actorBefore.x) === 2 && ctx.actorBefore.type === 'king') {
+      plan.fxKind = 'castle'; seqTag(plan, 'castle');
+    }
+    seqTag(plan, 'glide');
+  },
+});
+
+// 吃子 / 核心擊破：受害者殘影停在落點，命中頓幀 + 微震。
+registerSeqBeatRule({
+  id: 'capture',
+  apply(ctx, plan) {
+    for (const p of ctx.before.pieces) {
+      const q = ctx.afterById.get(p.id);
+      if (!p.alive || !q || q.alive) continue;
+      plan.victim = { pieceId: p.id, side: p.side, type: p.type, trait: p.trait, x: p.x, y: p.y };
+      plan.focusX = p.x; plan.focusY = p.y;
+      if (p.type === 'king') {
+        plan.kind = 'corehit'; plan.fxKind = 'corehit';
+        plan.hitstopMs = 80; plan.shake = 'lg';
+        seqBanner(plan, 'CORE DOWN', '核心擊破', plan.actorSide);
+        seqTag(plan, 'corehit');
+      } else {
+        if (plan.kind === 'move') plan.kind = 'capture';
+        plan.fxKind = 'capture'; plan.hitstopMs = Math.max(plan.hitstopMs, 60);
+        if (plan.shake === 'none') plan.shake = 'sm';
+        seqFloater(plan, '擊破 ' + PIECE_NAMES[p.side][p.type], plan.actorSide, p.x, p.y, 'capture');
+        seqTag(plan, 'capture');
+      }
+      seqTag(plan, 'hitstop');
+    }
+    if (ctx.after.ireneDefeated && !ctx.before.ireneDefeated) {
+      const queen = ctx.before.pieces.find((p) => p.side === 'tribunal' && p.type === 'queen');
+      if (queen) seqFloater(plan, '艾麗妮倒下', 'seaborn', queen.x, queen.y, 'capture');
+      seqTag(plan, 'irene-down');
+    }
+  },
+});
+
+// 位移（推/拉/交換/易位車/技能步）：非移動本體的棋子位置改變，一律滑行呈現。
+registerSeqBeatRule({
+  id: 'displacement',
+  apply(ctx, plan) {
+    for (const p of ctx.before.pieces) {
+      const q = ctx.afterById.get(p.id);
+      if (!p.alive || !q || !q.alive) continue;
+      if (p.x === q.x && p.y === q.y) continue;
+      if (plan.glides.some((g) => g.pieceId === p.id)) continue;
+      if (plan.glides.length >= 3) break;
+      plan.glides.push({
+        pieceId: p.id, side: p.side, type: p.type, trait: p.trait,
+        fromX: p.x, fromY: p.y, toX: q.x, toY: q.y,
+        viaX: null, viaY: null, lunge: false, mask: true,
+      });
+      seqTag(plan, 'glide');
+      seqTag(plan, ctx.event.kind === 'move' ? 'castle' : 'push-pull');
+    }
+  },
+});
+
+// 召喚 / 升變 / 進化。
+registerSeqBeatRule({
+  id: 'summon-promotion',
+  apply(ctx, plan) {
+    for (const q of ctx.after.pieces) {
+      if (!q.alive || ctx.beforeById.has(q.id)) continue;
+      plan.summons.push({ pieceId: q.id, side: q.side, type: q.type, trait: q.trait, x: q.x, y: q.y });
+      plan.focusX = q.x; plan.focusY = q.y;
+      seqFloater(plan, '召喚 ' + PIECE_NAMES[q.side][q.type], q.side, q.x, q.y, 'summon');
+      seqRipple(plan, q.x, q.y, q.side);
+      seqTag(plan, 'summon');
+    }
+    for (const p of ctx.before.pieces) {
+      const q = ctx.afterById.get(p.id);
+      if (!p.alive || !q || !q.alive || p.type === q.type) continue;
+      plan.fxKind = plan.fxKind === 'capture' || plan.fxKind === 'corehit' ? plan.fxKind : 'promotion';
+      seqFloater(plan, (ctx.event.kind === 'move' && ctx.event.promoteTo ? '升變 ' : '進化 ') +
+        PIECE_NAMES[q.side][q.type], q.side, q.x, q.y, 'promotion');
+      seqRipple(plan, q.x, q.y, q.side);
+      seqTag(plan, 'promotion');
+    }
+  },
+});
+
+// 受困 / 免疫抵消 / 解除受困 / 標記 / 護盾恢復（破盾已由 move-glide 處理，
+// 滿潮消散由 tide-late 處理，避免重複浮動字）。
+registerSeqBeatRule({
+  id: 'status',
+  apply(ctx, plan) {
+    for (const p of ctx.before.pieces) {
+      const q = ctx.afterById.get(p.id);
+      if (!p.alive || !q || !q.alive) continue;
+      if (q.trappedUntil > p.trappedUntil) {
+        plan.trappedSide = p.side;
+        seqFloater(plan, '受困', p.side === 'tribunal' ? 'seaborn' : 'tribunal', q.x, q.y, 'trapped');
+        seqRipple(plan, q.x, q.y, p.side === 'tribunal' ? 'seaborn' : 'tribunal');
+        if (ctx.actorBefore && p.id === ctx.actorBefore.id && plan.fxKind === 'move') plan.fxKind = 'trapped';
+        plan.hitstopMs = Math.max(plan.hitstopMs, 40);
+        seqTag(plan, 'trapped'); seqTag(plan, 'hitstop');
+      } else if (p.trappedUntil >= 0 && q.trappedUntil < 0) {
+        seqFloater(plan, '解除受困', q.side, q.x, q.y, 'rescue');
+        seqTag(plan, 'rescue');
+      }
+      if (!p.traitUsed && q.traitUsed) {
+        seqFloater(plan, '免疫抵消', q.side, q.x, q.y, 'immune');
+        seqRipple(plan, q.x, q.y, q.side);
+        seqTag(plan, 'immune');
+      }
+      if (!p.marked && q.marked) {
+        seqFloater(plan, '標記', plan.actorSide, q.x, q.y, 'mark');
+        seqTag(plan, 'mark');
+      }
+      if (p.type === 'king' && !p.shield && q.shield) {
+        seqFloater(plan, '護盾恢復', q.side, q.x, q.y, 'shield');
+        seqRipple(plan, q.x, q.y, q.side);
+        seqTag(plan, 'shield-restore');
+      }
+    }
+  },
+});
+
+// 技能 / 判令卡：橫幅（技能名＋陣營語言）＋註冊表特效；焦點落在目標。
+registerSeqBeatRule({
+  id: 'skill-card',
+  apply(ctx, plan) {
+    if (ctx.event.kind === 'skill' && ctx.actorBefore) {
+      const def = SKILL_DEFS[ctx.actorBefore.side][ctx.actorBefore.type];
+      const reg = SEQ_SKILL_FX[ctx.actorBefore.side + '-' + ctx.actorBefore.type] || { fx: 'skill' };
+      plan.kind = 'skill'; plan.fxKind = reg.fx; plan.fxSkill = ctx.actorBefore.type;
+      plan.originX = ctx.actorBefore.x; plan.originY = ctx.actorBefore.y;
+      const tp = ctx.event.targetPieceId ? ctx.beforeById.get(ctx.event.targetPieceId) : null;
+      plan.destX = ctx.event.targetX ?? (tp ? tp.x : ctx.actorBefore.x);
+      plan.destY = ctx.event.targetY ?? (tp ? tp.y : ctx.actorBefore.y);
+      plan.focusX = plan.destX; plan.focusY = plan.destY;
+      seqBanner(plan, (plan.actorSide === 'tribunal' ? 'TRIBUNAL SKILL' : 'SEABORN SKILL'),
+        PIECE_NAMES[plan.actorSide][ctx.actorBefore.type] + '「' + def.name + '」', plan.actorSide);
+      if (reg.floater) seqFloater(plan, reg.floater, plan.actorSide, plan.focusX, plan.focusY, 'skill');
+      seqTag(plan, 'skill');
+    } else if (ctx.event.kind === 'card') {
+      const def = CARD_DEFS.find((d) => d.id === (ctx.event                      ).cardId);
+      const reg = SEQ_CARD_FX[(ctx.event                      ).cardId] || { fx: 'card' };
+      plan.kind = 'card'; plan.fxKind = reg.fx;
+      const king = ctx.before.pieces.find((p) => p.alive && p.side === plan.actorSide && p.type === 'king');
+      plan.originX = king ? king.x : null; plan.originY = king ? king.y : null;
+      const tp = ctx.event.targetPieceId ? ctx.beforeById.get(ctx.event.targetPieceId) : null;
+      plan.destX = ctx.event.targetX ?? (tp ? tp.x : plan.originX);
+      plan.destY = ctx.event.targetY ?? (tp ? tp.y : plan.originY);
+      if (plan.destX !== null && plan.destY !== null) { plan.focusX = plan.destX; plan.focusY = plan.destY; }
+      seqBanner(plan, plan.actorSide === 'tribunal' ? 'TRIBUNAL DECREE' : 'SEABORN DECREE',
+        '判令卡「' + (def ? def.name : '判令') + '」', plan.actorSide);
+      if (reg.floater) seqFloater(plan, reg.floater, plan.actorSide, plan.focusX, plan.focusY, 'skill');
+      seqTag(plan, 'card');
+    }
+  },
+});
+
+// 領地波紋 / 潮汐推進 / 領地預告 / 滿潮決戰（技能與判令卡內含回合結束，
+// 潮汐與滿潮可能在同一步發生，併入同一步預算不另開一步）。
+registerSeqBeatRule({
+  id: 'tide-late',
+  apply(ctx, plan) {
+    const changed                                         = [];
+    for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
+      if (ctx.before.terrain[y][x] === ctx.after.terrain[y][x]) continue;
+      const t = ctx.after.terrain[y][x];
+      if (t !== 'normal') changed.push({ x, y, side: t === 'light' ? 'tribunal' : 'seaborn' });
+    }
+    for (const c of changed) seqRipple(plan, c.x, c.y, c.side);
+    if (changed.length) {
+      seqTag(plan, 'territory');
+      if (ctx.event.kind !== 'move' || plan.kind === 'shieldbreak') {
+        seqFloater(plan, '領地推進', changed[0].side, changed[0].x, changed[0].y, 'territory');
+      }
+      if (ctx.event.kind === 'endTurn') {
+        plan.kind = 'tide'; plan.fxKind = 'tide';
+        plan.focusX = changed[0].x; plan.focusY = changed[0].y;
+        plan.originX = changed[0].x; plan.originY = changed[0].y;
+        plan.destX = changed[0].x; plan.destY = changed[0].y;
+        seqBanner(plan, changed[0].side === 'tribunal' ? 'LANTERN ADVANCE' : 'TIDE ADVANCE',
+          changed[0].side === 'tribunal' ? '燈火推進' : '潮汐推進', changed[0].side);
+        seqTag(plan, 'tide');
+      }
+    }
+    const tideBefore = ctx.before.pendingTide;
+    const tideAfter = ctx.after.pendingTide;
+    if (tideAfter && (!tideBefore || tideBefore.x !== tideAfter.x || tideBefore.y !== tideAfter.y)) {
+      seqRipple(plan, tideAfter.x, tideAfter.y, tideAfter.side);
+      seqFloater(plan, '領地預告', tideAfter.side, tideAfter.x, tideAfter.y, 'territory');
+      seqTag(plan, 'tide-warn');
+    }
+    if (ctx.lateCrossed) {
+      plan.screenFxKind = 'tide-surge'; plan.shake = plan.shake === 'none' ? 'sm' : plan.shake;
+      seqBanner(plan, 'FULL TIDE', '滿潮決戰：護盾消散', 'seaborn');
+      for (const p of ctx.before.pieces) {
+        const q = ctx.afterById.get(p.id);
+        if (p.type === 'king' && p.shield && q && !q.shield) {
+          seqFloater(plan, '護盾消散', 'seaborn', p.x, p.y, 'break');
+        }
+      }
+      seqTag(plan, 'late-game');
+    }
+    if (ctx.after.winner && !ctx.before.winner && plan.kind !== 'corehit') {
+      seqBanner(plan, 'ADJUDICATION', '拖局裁定', ctx.after.winner);
+      seqTag(plan, 'adjudication');
+    }
+  },
+});
+
+// 資源浮動字：行動方增益（+N 燈火/潮力）；技能/判令卡成本不跳字（橫幅已說明），
+// 對手損失（奪取/艾麗妮倒下）跳在對手核心。
+registerSeqBeatRule({
+  id: 'resources',
+  apply(ctx, plan) {
+    for (const side of ['tribunal', 'seaborn']          ) {
+      const delta = ctx.after.resources[side] - ctx.before.resources[side];
+      if (!delta) continue;
+      const label = resourceLabel(side);
+      if (delta > 0) {
+        seqFloater(plan, '+' + delta + ' ' + label, side, plan.focusX, plan.focusY, 'resource');
+        seqTag(plan, 'resource');
+      } else if (side !== plan.actorSide) {
+        const king = ctx.after.pieces.find((p) => p.alive && p.side === side && p.type === 'king');
+        seqFloater(plan, delta + ' ' + label, plan.actorSide, king ? king.x : plan.focusX, king ? king.y : plan.focusY, 'resource');
+        seqTag(plan, 'resource');
+      }
+    }
+  },
+});
+
+
+// ---- 音效 cue 註冊表：tag/kind -> (相位, 音效, 優先序)。每相位取最高優先
+// 一聲（impact 主聲 + settle 餘韻），新後果加一列即可，不改規劃核心。
+// 相位對齊：anticipation=起手、glide=滑行/揮擊、impact=命中頓幀、settle=波紋。
+                           
+                                  
+                                   
+                                   
+ 
+const SEQ_AUDIO_CUES                    = [
+  { phase: 'anticipation', priority: 30, when: (p) => p.kind === 'skill',
+    sound: (p) => p.actorSide === 'seaborn' ? 'pressure' : 'lantern' },
+  { phase: 'anticipation', priority: 20, when: (p) => p.kind === 'card', sound: () => 'card' },
+  { phase: 'glide', priority: 30, when: (p) => p.glides.length > 0 &&
+      (p.tags.includes('capture') || p.tags.includes('shieldbreak') || p.tags.includes('corehit')),
+    sound: () => 'blade' },
+  { phase: 'glide', priority: 20, when: (p) => p.glides.length > 0, sound: () => 'slide' },
+  { phase: 'impact', priority: 90, when: (p) => p.tags.includes('shieldbreak'), sound: () => 'shieldbreak' },
+  { phase: 'impact', priority: 85, when: (p) => p.tags.includes('corehit'), sound: () => 'corehit' },
+  { phase: 'impact', priority: 80, when: (p) => p.tags.includes('capture'), sound: () => 'capture' },
+  { phase: 'impact', priority: 70, when: (p) => p.kind === 'skill',
+    sound: (p) => p.actorSide === 'seaborn' ? 'skill-seaborn' : 'skill-tribunal' },
+  { phase: 'impact', priority: 60, when: (p) => p.kind === 'card', sound: () => 'ui-confirm' },
+  { phase: 'impact', priority: 55, when: (p) => p.kind === 'tide', sound: () => 'tide' },
+  { phase: 'impact', priority: 50, when: (p) => p.tags.includes('promotion'), sound: () => 'promotion' },
+  { phase: 'impact', priority: 45, when: (p) => p.tags.includes('summon'), sound: () => 'summon' },
+  { phase: 'impact', priority: 40, when: (p) => p.tags.includes('trapped'),
+    sound: (p) => p.trappedSide === 'seaborn' ? 'trapped-light' : 'trapped-sea' },
+  { phase: 'impact', priority: 30, when: (p) => p.glides.length > 0, sound: () => 'land' },
+  { phase: 'settle', priority: 90, when: (p) => p.tags.includes('late-game'), sound: () => 'fulltide' },
+  { phase: 'settle', priority: 70, when: (p) => p.tags.includes('trapped') &&
+      p.audioCues.some((c) => c.phase === 'impact' && c.sound !== 'trapped-sea' && c.sound !== 'trapped-light'),
+    sound: (p) => p.trappedSide === 'seaborn' ? 'trapped-light' : 'trapped-sea' },
+  { phase: 'settle', priority: 50, when: (p) => p.tags.includes('rescue') ||
+      p.tags.includes('immune') || p.tags.includes('shield-restore'), sound: () => 'rescue' },
+  { phase: 'settle', priority: 40, when: (p) => p.tags.includes('territory') && p.kind !== 'tide',
+    sound: () => 'territory' },
+];
+function seqDeriveAudioCues(plan         )       {
+  for (const phase of ['anticipation', 'glide', 'impact', 'settle']) {
+    let best                         = null;
+    for (const rule of SEQ_AUDIO_CUES) {
+      if (rule.phase !== phase) continue;
+      // settle 的受困餘韻規則需先看 impact 結果，故依相位順序推導。
+      if (rule.when(plan) && (!best || rule.priority > best.priority)) best = rule;
+    }
+    if (best) plan.audioCues.push({ phase, sound: best.sound(plan), priority: best.priority });
+  }
+}
+
+/** 規劃一步演出：套用註冊規則，組時間軸並強制 ≤ SEQ_BUDGET_MS。 */
+function seqPlanStep(before           , event           , after           , readable         )          {
+  const beforeById = new Map(before.pieces.map((p) => [p.id, p]));
+  const afterById = new Map(after.pieces.map((p) => [p.id, p]));
+  const actorId = event.kind === 'move' || event.kind === 'skill' ? event.pieceId : null;
+  const actorBefore = actorId ? beforeById.get(actorId) || null : null;
+  const actorAfter = actorId ? afterById.get(actorId) || null : null;
+  const lateRound = lateGameRoundFor(before.difficulty);
+  const ctx         = {
+    before, event, after, readable, actorBefore, actorAfter, beforeById, afterById,
+    lateCrossed: before.round < lateRound && after.round >= lateRound,
+  };
+  const plan          = {
+    kind: event.kind, actorSide: before.turn, actorType: actorBefore ? actorBefore.type : '',
+    readable, originX: null, originY: null, destX: null, destY: null,
+    focusX: actorBefore ? actorBefore.x : 4, focusY: actorBefore ? actorBefore.y : 4,
+    glides: [], victim: null, summons: [], floaters: [], ripples: [],
+    banner: null, arrow: false, fxKind: event.kind === 'endTurn' ? 'tide' : event.kind,
+    fxSkill: '', hitstopMs: 0, shake: 'none', screenFxKind: null,
+    tags: [event.kind], phases: [], totalMs: 0, empty: false,
+    audioCues: [], audioFired: new Set        (), trappedSide: null,
+  };
+  for (const rule of SEQ_BEAT_RULES) rule.apply(ctx, plan);
+  // 對手/AI/觀戰/回放可讀性：起點→終點軌跡箭頭（自己操作不畫，避免遮擋判讀）。
+  plan.arrow = readable && plan.originX !== null && plan.destX !== null &&
+    (plan.originX !== plan.destX || plan.originY !== plan.destY) &&
+    (plan.glides.length > 0 || event.kind === 'skill' || event.kind === 'card');
+  if (plan.arrow) seqTag(plan, 'arrow');
+  seqTag(plan, 'particles');
+  // 無後果的結束回合不佔演出時間（節奏停頓已含在前一步 settle）。
+  plan.empty = event.kind === 'endTurn' && plan.kind === 'endTurn' &&
+    !plan.floaters.length && !plan.ripples.length && !plan.banner && !plan.glides.length;
+  const hasGlide = plan.glides.length > 0;
+  const phases = [
+    { name: 'anticipation', ms: plan.banner ? 140 : readable ? 110 : 70 },
+    { name: hasGlide ? 'glide' : 'effect', ms: hasGlide ? (plan.kind === 'shieldbreak' ? 240 : 280) : 260 },
+    { name: 'hitstop', ms: plan.hitstopMs },
+    { name: 'impact', ms: plan.kind === 'corehit' ? 220 : 190 },
+    { name: 'settle', ms: readable ? 140 : 90 },
+  ].filter((p) => p.ms > 0);
+  let total = phases.reduce((s, p) => s + p.ms, 0);
+  if (total > SEQ_BUDGET_MS) {
+    // 預算縮放：頓幀保底 40ms，其餘等比壓縮，總長不超預算。
+    const hit = phases.find((p) => p.name === 'hitstop');
+    const hitMs = hit ? Math.max(40, hit.ms) : 0;
+    const rest = total - (hit ? hit.ms : 0);
+    const scale = (SEQ_BUDGET_MS - hitMs) / Math.max(1, rest);
+    for (const p of phases) p.ms = p.name === 'hitstop' ? hitMs : Math.max(30, Math.round(p.ms * scale));
+    total = phases.reduce((s, p) => s + p.ms, 0);
+    while (total > SEQ_BUDGET_MS) {
+      const p = phases.reduce((a, b) => (b.ms > a.ms ? b : a));
+      p.ms -= 10; total -= 10;
+    }
+  }
+  plan.phases = phases;
+  plan.totalMs = total;
+  seqDeriveAudioCues(plan);
+  return plan;
+}
+
+// web/modules/sequencer.ts — concatenation unit of the web bundle (see scripts/build-web.mjs).
+// Modules share one scope in bundle order; this file is not loaded directly
+// (ES modules would fail under file:// CORS), bundle.js is the artifact.
+// FX演出時間軸: canvas particles + screen FX.
 // ---------- faction FX system: canvas particles + CSS signatures ----------
 // Tribunal language: warm gold lantern light, white dust, straight sword
 // lines, bell ripples. Seaborn language: deep-sea water, bubbles, tentacle
@@ -1844,45 +3323,1241 @@ function screenFx(kind        )       {
   }
 }
 
-                                                                                                                          
-/** Original synthesized blips (oscillator only, no audio assets). Silent unless enabled. */
-function playSound(kind           )       {
-  if (!soundOn) return;
-  try {
-    const AC = (window       ).AudioContext || (window       ).webkitAudioContext;
-    if (!AC) return;
-    if (!audioCtx) audioCtx = new AC();
-    if (audioCtx.state === 'suspended') void audioCtx.resume();
-    const notes                                                = {
-      select: [[660, 0, 'sine']],
-      move: [[440, 0, 'sine'], [587, 0.07, 'sine']],
-      capture: [[196, 0, 'sawtooth'], [147, 0.09, 'square']],
-      skill: [[523, 0, 'sine'], [659, 0.07, 'sine'], [784, 0.14, 'sine']],
-      card: [[784, 0, 'triangle'], [988, 0.09, 'triangle']],
-      trapped: [[330, 0, 'triangle'], [262, 0.11, 'triangle']],
-      tide: [[392, 0, 'sine'], [330, 0.13, 'sine'], [262, 0.26, 'sine']],
-      win: [[523, 0, 'triangle'], [659, 0.12, 'triangle'], [784, 0.24, 'triangle'], [1047, 0.37, 'triangle']],
-      lose: [[392, 0, 'triangle'], [330, 0.17, 'triangle'], [262, 0.34, 'triangle']],
-      error: [[220, 0, 'square']],
-      end: [[494, 0, 'sine']],
-    };
-    const now = audioCtx.currentTime;
-    for (const [freq, delay, type] of notes[kind]) {
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-      osc.type = type;
-      osc.frequency.value = freq;
-      const peak = (type === 'sine' || type === 'triangle' ? 0.055 : 0.028) * (settings.sfxVol / 70);
-      gain.gain.setValueAtTime(0.0001, now + delay);
-      gain.gain.exponentialRampToValueAtTime(peak, now + delay + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + delay + 0.22);
-      osc.connect(gain).connect(audioCtx.destination);
-      osc.start(now + delay);
-      osc.stop(now + delay + 0.26);
+// ---------- Action Sequencer player: event-stream queue + overlay stage ----------
+// 規則狀態永遠先行（state 已是終局），演出只是覆蓋層：幽靈棋子沿弧線滑行、
+// 軌跡箭頭、技能橫幅、浮動戰鬥字、領地波紋；真棋子在抵達前以 seq-masked
+// 隱藏。演出不阻塞規則：可跳過/加速，特效關閉或 reduced-motion 時即時完成。
+// 陣營語言：審判庭暖金（--warm）、海嗣海沫（--sea-foam）；青/橘配給色不挪用。
+let seqQueue            = [];
+let seqPlaying = false;
+let seqGen = 0;
+let seqSpeed = 1;
+let seqTimer          = null;
+let seqMaskIds = new Set        ();
+let seqSuppressBoardFx = false;
+let seqControlsWired = false;
+let seqStepsPlayed = 0;
+let seqStepsSkipped = 0;
+let seqHistoryTags           = [];
+
+function seqInstant()          { return fxLevel() === 'off'; }
+function seqHost()                     { return document.getElementById('seq-overlay'); }
+function seqTelemetry(mode        , plan          , record = false)       {
+  const host = seqHost();
+  if (!host) return;
+  host.dataset.seqMode = mode;
+  host.dataset.seqSpeed = String(seqSpeed);
+  host.dataset.seqQueue = String(seqQueue.length + (seqPlaying ? 1 : 0));
+  host.dataset.seqSteps = String(seqStepsPlayed);
+  host.dataset.seqSkipped = String(seqStepsSkipped);
+  if (plan) {
+    host.dataset.seqLast = plan.tags.join(',');
+    host.dataset.seqMs = String(plan.totalMs);
+    if (record) seqHistoryTags = seqHistoryTags.concat(plan.tags).slice(-48);
+    host.dataset.seqHistory = seqHistoryTags.join(',');
+  }
+}
+function seqWireControls()       {
+  if (seqControlsWired) return;
+  seqControlsWired = true;
+  const skip = document.getElementById('seq-skip');
+  if (skip) skip.addEventListener('click', () => seqSkip());
+  const speed = document.getElementById('seq-speed');
+  if (speed) speed.addEventListener('click', () => seqToggleSpeed());
+  if (typeof document.addEventListener === 'function') {
+    document.addEventListener('keydown', (e               ) => {
+      if (e.key === 'Escape' && (seqPlaying || seqQueue.length)) seqSkip();
+    });
+  }
+}
+function seqShowControls(show         )       {
+  seqWireControls();
+  const controls = document.getElementById('seq-controls');
+  if (controls) controls.hidden = !show;
+  const speed = document.getElementById('seq-speed');
+  if (speed) {
+    speed.textContent = '演出 ×' + seqSpeed;
+    speed.setAttribute('aria-label', '演出速度，目前 ' + seqSpeed + ' 倍，點擊切換');
+  }
+}
+function seqToggleSpeed()       {
+  seqSpeed = seqSpeed === 1 ? 2 : 1;
+  seqShowControls(seqPlaying || seqQueue.length > 0);
+  seqTelemetry(seqPlaying ? 'playing' : 'idle');
+}
+function seqClearStage()       {
+  const host = seqHost();
+  if (host) host.innerHTML = '';
+  seqMaskIds = new Set        ();
+  seqUnmaskAll();
+  document.body.classList.remove('fx-hitstop');
+  const wrap = el('board-wrap');
+  if (wrap) wrap.classList.remove('seq-shake-sm', 'seq-shake-lg');
+}
+function seqSkip()       {
+  if (!seqPlaying && !seqQueue.length) return;
+  seqGen++;
+  if (seqTimer) { clearTimeout(seqTimer         ); seqTimer = null; }
+  seqStepsSkipped += seqQueue.length + (seqPlaying ? 1 : 0);
+  seqQueue = [];
+  seqPlaying = false;
+  seqClearStage();
+  seqShowControls(false);
+  seqTelemetry('skipped');
+}
+/** 模式切換/悔棋/回放倒退/載入存檔：取消演出且不重播歷史。 */
+function seqCancelAll()       {
+  seqGen++;
+  if (seqTimer) { clearTimeout(seqTimer         ); seqTimer = null; }
+  seqQueue = [];
+  seqPlaying = false;
+  seqSuppressBoardFx = false;
+  seqClearStage();
+  seqShowControls(false);
+  seqTelemetry('cancelled');
+}
+/** board render 用：演出已接管粒子時，棋盤格 fx 不再重複噴粒子（只留格面特效）。 */
+function seqConsumeBoardFxSuppress()          {
+  const v = seqSuppressBoardFx;
+  seqSuppressBoardFx = false;
+  return v;
+}
+function seqScanPieces(fn                              )       {
+  const board = document.getElementById('board');
+  if (!board) return;
+  for (const cell of Array.from(board.children)) {
+    for (const node of Array.from(cell.children)) {
+      const piece = node               ;
+      if (piece.dataset && piece.dataset.pieceId) fn(piece);
     }
-  } catch { /* sound is optional; never break the game for it */ }
+  }
+}
+function seqApplyMask()       {
+  if (!seqMaskIds.size) return;
+  seqScanPieces((piece) => {
+    if (seqMaskIds.has(piece.dataset.pieceId          )) piece.classList.add('seq-masked');
+  });
+}
+function seqUnmaskAll()       {
+  seqScanPieces((piece) => piece.classList.remove('seq-masked'));
 }
 
+/**
+ * 事件流入口：以 applyEvent 逐事件折疊 before 狀態規劃演出，本地單人、AI、
+ * 連線對手、回放、觀戰共用。折疊失敗（版本不一致等）直接降級不演出，
+ * 絕不阻塞規則。特效關閉/reduced-motion 時即時完成。
+ */
+function seqEnqueue(before           , events             , source        )       {
+  if (!events.length) return;
+  const plans            = [];
+  let cur = before;
+  try {
+    for (const event of events) {
+      const next = applyEvent(cur, event);
+      const readable = spectating || source === 'replay' || cur.turn !== mySide;
+      const plan = seqPlanStep(cur, event, next, readable);
+      if (!plan.empty) plans.push(plan);
+      cur = next;
+    }
+  } catch {
+    seqCancelAll();
+    seqTelemetry('degraded');
+    return;
+  }
+  if (!plans.length) return;
+  if (seqInstant()) {
+    // 特效關閉：演出即時完成，但音效獨立可控——命中/波紋 cue 照播（去重）。
+    for (const plan of plans) {
+      playSeqCue(plan, 'impact');
+      playSeqCue(plan, 'settle');
+      seqStepsPlayed++; seqTelemetry('instant', plan, true);
+    }
+    return;
+  }
+  seqQueue.push(...plans);
+  seqSuppressBoardFx = true;
+  seqPump();
+}
+/**
+ * 連線/雲端 adopt 水位線：只有同一局、log 前綴吻合且新增事件才演出；
+ * 重連快照、載入存檔、加入房間、悔棋（log 縮短）一律靜默不重播歷史。
+ */
+function seqFromAdopt(prev           , prevId               , next           , nextId        , silent         )       {
+  const prefixOk = prev.log.length > 0 && next.log.length > prev.log.length &&
+    JSON.stringify(prev.log[prev.log.length - 1]) === JSON.stringify(next.log[prev.log.length - 1]) &&
+    JSON.stringify(prev.log[0]) === JSON.stringify(next.log[0]);
+  const fresh = !silent && prevId === nextId &&
+    (prev.log.length === 0 ? next.log.length > 0 : prefixOk);
+  if (!fresh) { if (silent || prevId !== nextId || next.log.length < prev.log.length) seqCancelAll(); return; }
+  seqEnqueue(prev, next.log.slice(prev.log.length), spectating ? 'spectate' : 'online');
+}
+
+function seqDisp(x        )         { return flipped ? 7 - x : x; }
+function seqGhostEl(g                                             , cls        )              {
+  const ghost = document.createElement('div');
+  ghost.className = 'seq-ghost ' + g.side + ' ' + cls +
+    ((g.side === 'seaborn') !== flipped ? ' face-left' : ' face-right');
+  ghost.setAttribute('aria-hidden', 'true');
+  const inner = document.createElement('span');
+  inner.className = 'seq-ghost-inner';
+  inner.appendChild(buildFigure(g.side, g.type, g.trait));
+  const plate = document.createElement('span');
+  plate.className = 'nameplate';
+  plate.textContent = SYMBOLS[g.side + '-' + g.type] || '';
+  inner.appendChild(plate);
+  ghost.appendChild(inner);
+  return ghost;
+}
+function seqPlace(elx             , x        , y        , cell        )       {
+  elx.style.width = Math.round(cell * 0.94) + 'px';
+  elx.style.height = Math.round(cell * 0.94) + 'px';
+  elx.style.transform = 'translate(' + Math.round((seqDisp(x) + 0.03) * cell) + 'px,' +
+    Math.round((seqDisp(y) + 0.03) * cell) + 'px)';
+}
+                    
+                                   
+                                                 
+                                                         
+                                                                                
+ 
+function seqBuildStage(plan         )                  {
+  const host = seqHost();
+  if (!host) return null;
+  host.innerHTML = '';
+  const stage = document.createElement('div');
+  stage.className = 'seq-stage' + (settings.view25 && !settings.reduced ? ' seq-25' : '');
+  host.appendChild(stage);
+  const board = document.getElementById('board');
+  const width = stage.clientWidth || (board                      )?.clientWidth || 640;
+  const cell = width / 8;
+  // 軌跡箭頭（起點→終點，陣營色，虛線流動）。
+  let arrowEl                     = null;
+  if (plan.arrow && plan.originX !== null && plan.destX !== null && plan.originY !== null && plan.destY !== null) {
+    arrowEl = document.createElement('div');
+    arrowEl.className = 'seq-arrow side-' + plan.actorSide;
+    const x1 = (seqDisp(plan.originX) + 0.5) * 100;
+    const y1 = (seqDisp(plan.originY) + 0.5) * 100;
+    const x2 = (seqDisp(plan.destX) + 0.5) * 100;
+    const y2 = (seqDisp(plan.destY) + 0.5) * 100;
+    arrowEl.innerHTML = '<svg viewBox="0 0 800 800" preserveAspectRatio="none" aria-hidden="true">' +
+      '<defs><marker id="seq-head-' + plan.actorSide + '" markerWidth="7" markerHeight="7" refX="5" refY="3.5" orient="auto">' +
+      '<path d="M0 0 L7 3.5 L0 7 Z" fill="currentColor"/></marker></defs>' +
+      '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 +
+      '" stroke="currentColor" stroke-width="9" stroke-dasharray="26 16" marker-end="url(#seq-head-' +
+      plan.actorSide + ')"/></svg>';
+    stage.appendChild(arrowEl);
+  }
+  if (plan.originX !== null && plan.originY !== null) {
+    const ring = document.createElement('span');
+    ring.className = 'seq-origin side-' + plan.actorSide;
+    ring.style.left = seqDisp(plan.originX) * 12.5 + '%';
+    ring.style.top = seqDisp(plan.originY) * 12.5 + '%';
+    stage.appendChild(ring);
+  }
+  const ghosts                                         = [];
+  seqMaskIds = new Set        ();
+  for (const glide of plan.glides) {
+    const ghost = seqGhostEl(glide, 'seq-gliding');
+    seqPlace(ghost, glide.fromX, glide.fromY, cell);
+    stage.appendChild(ghost);
+    ghosts.push({ el: ghost, glide });
+    if (glide.mask) seqMaskIds.add(glide.pieceId);
+  }
+  let victimEl                     = null;
+  if (plan.victim) {
+    victimEl = seqGhostEl(plan.victim, 'seq-victim');
+    seqPlace(victimEl, plan.victim.x, plan.victim.y, cell);
+    stage.appendChild(victimEl);
+  }
+  const summonEls                = [];
+  for (const summon of plan.summons) {
+    const ghost = seqGhostEl(summon, 'seq-summon-wait');
+    seqPlace(ghost, summon.x, summon.y, cell);
+    stage.appendChild(ghost);
+    summonEls.push(ghost);
+    seqMaskIds.add(summon.pieceId);
+  }
+  let bannerEl                     = null;
+  if (plan.banner) {
+    bannerEl = document.createElement('div');
+    bannerEl.className = 'seq-banner side-' + plan.banner.side;
+    const en = document.createElement('span');
+    en.className = 'seq-banner-en';
+    en.textContent = plan.banner.en + ' // ' + (plan.banner.side === 'tribunal' ? '審判庭' : '海嗣');
+    const zh = document.createElement('span');
+    zh.className = 'seq-banner-zh';
+    zh.textContent = plan.banner.zh;
+    bannerEl.appendChild(en);
+    bannerEl.appendChild(zh);
+    host.appendChild(bannerEl);
+  }
+  seqApplyMask();
+  return { stage, cell, ghosts, victimEl, summonEls, bannerEl, arrowEl, spawnedFx: false };
+}
+function seqAnimateGlides(view          , ms        , gen        )       {
+  const cell = view.cell;
+  const pos = (g          , t        )                   => {
+    let fx = g.fromX; let fy = g.fromY; let tx = g.toX; let ty = g.toY; let u = t;
+    if (g.lunge) u = t < 0.55 ? (t / 0.55) * 0.62 : 0.62 * (1 - (t - 0.55) / 0.45);
+    else if (g.viaX !== null && g.viaY !== null) {
+      if (t < 0.5) { tx = g.viaX; ty = g.viaY; u = t * 2; }
+      else { fx = g.viaX; fy = g.viaY; u = (t - 0.5) * 2; }
+    }
+    const ease = 1 - Math.pow(1 - u, 3);
+    return [fx + (tx - fx) * ease, fy + (ty - fy) * ease];
+  };
+  const draw = (t        )       => {
+    for (const { el: ghost, glide } of view.ghosts) {
+      const [x, y] = pos(glide, t);
+      const lift = Math.sin(Math.PI * Math.min(1, t)) * cell * 0.38;
+      const scale = 1 + Math.sin(Math.PI * Math.min(1, t)) * 0.1;
+      ghost.style.transform = 'translate(' + Math.round((seqDisp(x) + 0.03) * cell) + 'px,' +
+        Math.round((seqDisp(y) + 0.03) * cell - lift) + 'px) scale(' + scale.toFixed(3) + ')';
+    }
+  };
+  if (typeof window.requestAnimationFrame !== 'function' || ms <= 0) { draw(1); return; }
+  const started = performance.now();
+  const frame = (now        )       => {
+    if (gen !== seqGen) return;
+    const t = Math.min(1, (now - started) / ms);
+    draw(t);
+    if (t < 1) window.requestAnimationFrame(frame);
+  };
+  window.requestAnimationFrame(frame);
+}
+function seqImpactFx(plan         , view          )       {
+  if (!view.spawnedFx) {
+    spawnBoardFx(plan.fxKind, plan.actorSide, plan.fxSkill, plan.focusX, plan.focusY);
+    view.spawnedFx = true;
+  }
+  if (plan.screenFxKind) screenFx(plan.screenFxKind);
+  if (view.victimEl) view.victimEl.classList.add('seq-shatter');
+  for (const ghost of view.summonEls) ghost.classList.add('seq-pop');
+  seqMaskIds = new Set        ();
+  seqUnmaskAll();
+  plan.ripples.forEach((ripple) => {
+    const ring = document.createElement('span');
+    ring.className = 'seq-ripple side-' + ripple.side;
+    ring.style.left = seqDisp(ripple.x) * 12.5 + '%';
+    ring.style.top = seqDisp(ripple.y) * 12.5 + '%';
+    view.stage.appendChild(ring);
+  });
+  plan.floaters.forEach((floater, i) => {
+    const chip = document.createElement('span');
+    chip.className = 'seq-floater side-' + floater.side + (floater.tone ? ' tone-' + floater.tone : '');
+    chip.textContent = floater.text;
+    chip.style.left = (seqDisp(floater.x) + 0.5) * 12.5 + '%';
+    chip.style.top = seqDisp(floater.y) * 12.5 + '%';
+    chip.style.animationDelay = i * 70 + 'ms';
+    view.stage.appendChild(chip);
+  });
+}
+function seqPump()       {
+  if (seqPlaying) return;
+  const plan = seqQueue.shift();
+  if (!plan) { seqShowControls(false); seqTelemetry('idle'); return; }
+  seqPlaying = true;
+  const gen = ++seqGen;
+  seqShowControls(true);
+  seqTelemetry('playing', plan, true);
+  let view                  = null;
+  let phaseIdx = 0;
+  const finish = ()       => {
+    if (gen !== seqGen) return;
+    seqPlaying = false;
+    seqStepsPlayed++;
+    seqClearStage();
+    seqTelemetry(seqQueue.length ? 'playing' : 'idle', plan);
+    seqPump();
+  };
+  const runPhase = ()       => {
+    if (gen !== seqGen) return;
+    if (seqInstant()) { // 演出中關閉特效：立即完成，不阻塞規則；命中音效照播
+      playSeqCue(plan, 'impact');
+      playSeqCue(plan, 'settle');
+      seqQueue = [];
+      finish();
+      return;
+    }
+    if (phaseIdx >= plan.phases.length) { finish(); return; }
+    const phase = plan.phases[phaseIdx++];
+    const ms = Math.max(1, Math.round(phase.ms / seqSpeed));
+    // 音效對齊相位起點：起手/滑行（effect 段同 glide）/命中/波紋；hitstop 靜默頓幀。
+    playSeqCue(plan, phase.name === 'effect' ? 'glide' : phase.name);
+    if (phase.name === 'anticipation') {
+      view = seqBuildStage(plan);
+      if (!view) { finish(); return; }
+    } else if ((phase.name === 'glide' || phase.name === 'effect') && view) {
+      if (view.ghosts.length) seqAnimateGlides(view, ms, gen);
+      else { // 無位移的技能/潮汐：效果粒子在 effect 段先行，浮動字留待 impact
+        spawnBoardFx(plan.fxKind, plan.actorSide, plan.fxSkill, plan.focusX, plan.focusY);
+        view.spawnedFx = true;
+      }
+    } else if (phase.name === 'hitstop') {
+      document.body.classList.add('fx-hitstop');
+      const wrap = el('board-wrap');
+      if (wrap && plan.shake !== 'none') wrap.classList.add('seq-shake-' + plan.shake);
+    } else if (phase.name === 'impact' && view) {
+      document.body.classList.remove('fx-hitstop');
+      if (plan.shake !== 'none' && !plan.hitstopMs) {
+        const wrap = el('board-wrap');
+        if (wrap) wrap.classList.add('seq-shake-' + plan.shake);
+      }
+      seqImpactFx(plan, view);
+    } else if (phase.name === 'settle' && view) {
+      if (view.bannerEl) view.bannerEl.classList.add('seq-fade');
+      if (view.arrowEl) view.arrowEl.classList.add('seq-fade');
+      for (const { el: ghost } of view.ghosts) ghost.classList.add('seq-ghost-fade');
+    }
+    seqTimer = window.setTimeout(runPhase, ms);
+  };
+  runPhase();
+}
+
+// web/modules/synth.ts — concatenation unit of the web bundle (see scripts/build-web.mjs).
+// Modules share one scope in bundle order; this file is not loaded directly
+// (ES modules would fail under file:// CORS), bundle.js is the artifact.
+// Audio Engine 階段C: 多層物理質感合成音效（取代 8-bit 蜂鳴）、四軌混音
+// （主音量/音效/音樂/語音）＋壓限、真實音檔自動替換探測。
+// 開閉原則：新音效 = registerSfx 加一列資料（layer 配方），不改播放核心。
+// 關注點分離：本檔只管「聲音怎麼合成/混音/找檔」；何時觸發由 sequencer
+// 時間軸（timeline cue 表）與 UI 事件決定；BGM/語音在 audio.ts。
+
+// ---------- layer 配方：osc（音高滑移）/ noise（摩擦/浪/碎裂）/ partials（金屬/玻璃/鐘） ----------
+                    
+                                     
+                         
+              
+                            
+                                     
+                          
+                
+                                              
+                                         
+                                 
+                      
+                     
+             
+                                                            
+ 
+                                                                                  
+
+const tone = (freq        , freqEnd        , dur        , gain        , extra                    = {})           =>
+  ({ kind: 'osc', type: 'sine', freq, freqEnd, dur, gain, ...extra });
+const noiseL = (noiseKind                            , filter        , filterFreq        ,
+  filterEnd        , dur        , gain        , extra                    = {})           =>
+  ({ kind: 'noise', noiseKind, filter, filterFreq, filterEnd, dur, gain, ...extra });
+const part = (freq        , partials                            , dur        , gain        ,
+  extra                    = {})           =>
+  ({ kind: 'partials', freq, partials, dur, gain, ...extra });
+// 共用泛音配方：鐘（非諧和長衰減）、玻璃（高頻脆響）、金屬刃（極高泛音）、石板（低悶共鳴）。
+const BELL                             = [[1, 1, 1], [2.02, 0.55, 0.7], [2.74, 0.32, 0.45], [3.76, 0.18, 0.3], [5.4, 0.07, 0.16]];
+const GLASS                             = [[1, 1, 1], [2.31, 0.6, 0.6], [3.87, 0.4, 0.4], [5.13, 0.22, 0.25]];
+const BLADE                             = [[1, 1, 1], [1.5, 0.5, 0.7], [2.76, 0.34, 0.45], [4.07, 0.16, 0.28]];
+const STONE                             = [[1, 1, 1], [1.63, 0.5, 0.55], [2.48, 0.24, 0.3]];
+const thump = (from        , to        , dur        , gain        , at = 0)           =>
+  tone(from, to, dur, gain, { at, attack: 0.004 });
+const bubble = (from        , to        , at        , gain        )           =>
+  tone(from, to, 0.14, gain, { at, attack: 0.02 });
+const mechClick = (at        , gain        )           =>
+  noiseL('white', 'bandpass', 2400, 1600, 0.035, gain, { at, q: 2.2, attack: 0.002 });
+
+// ---------- 音效註冊表：name 同時是 web/sfx/<name>.mp3|ogg 的檔名 ----------
+const SFX_REGISTRY                         = {};
+function registerSfx(name        , def        )       { SFX_REGISTRY[name] = def; }
+
+registerSfx('select', { label: '選棋：提燈玻璃輕觸', file: 'select', gain: 0.5, layers: [
+  part(1568, GLASS, 0.32, 0.32), tone(784, 740, 0.18, 0.16),
+] });
+registerSfx('ui-click', { label: 'UI 點擊：終端機機械鍵', file: 'ui-click', gain: 0.55, layers: [
+  mechClick(0, 0.5), thump(210, 130, 0.07, 0.3),
+] });
+registerSfx('ui-confirm', { label: 'UI 確認：機械鍵＋終端機雙音', file: 'ui-confirm', gain: 0.55, layers: [
+  mechClick(0, 0.45), part(1175, GLASS, 0.22, 0.2, { at: 0.05 }), part(1568, GLASS, 0.3, 0.18, { at: 0.13 }),
+] });
+registerSfx('error', { label: '錯誤：終端機低鳴拒絕', file: 'error', gain: 0.6, layers: [
+  mechClick(0, 0.4),
+  tone(185, 165, 0.22, 0.34, { type: 'sawtooth', filter: 'lowpass', filterFreq: 720, filterEnd: 480 }),
+  tone(196, 175, 0.22, 0.22, { type: 'sawtooth', filter: 'lowpass', filterFreq: 720, filterEnd: 480 }),
+] });
+registerSfx('end', { label: '結束回合：機械開關落下', file: 'end', gain: 0.6, layers: [
+  mechClick(0, 0.5), mechClick(0.07, 0.34), thump(150, 88, 0.16, 0.42, 0.07),
+] });
+registerSfx('slide', { label: '棋子滑行：石面摩擦', file: 'slide', gain: 0.7, layers: [
+  noiseL('pink', 'bandpass', 950, 520, 0.34, 0.34, { q: 1.1, attack: 0.05 }),
+  noiseL('brown', 'lowpass', 380, 240, 0.34, 0.3, { attack: 0.05 }),
+] });
+registerSfx('land', { label: '石板落子：低頻 thump＋石共鳴', file: 'land', gain: 0.95, layers: [
+  thump(124, 47, 0.3, 0.95), noiseL('brown', 'lowpass', 320, 160, 0.18, 0.55),
+  part(212, STONE, 0.22, 0.3),
+] });
+registerSfx('move', { label: '移動（直呼相容）：滑行＋落子', file: 'move', gain: 0.9, layers: [
+  noiseL('pink', 'bandpass', 950, 520, 0.3, 0.3, { q: 1.1, attack: 0.05 }),
+  thump(124, 47, 0.3, 0.9, 0.24), part(212, STONE, 0.22, 0.28, { at: 0.24 }),
+] });
+registerSfx('blade', { label: '劍刃揮擊：破風＋金屬共鳴', file: 'blade', gain: 0.75, layers: [
+  noiseL('white', 'highpass', 6200, 1900, 0.18, 0.3, { attack: 0.03 }),
+  part(2637, BLADE, 0.55, 0.16, { at: 0.07 }),
+] });
+registerSfx('capture', { label: '吃子衝擊：重擊＋刃鳴＋碎屑', file: 'capture', gain: 1, layers: [
+  thump(148, 40, 0.38, 1), noiseL('white', 'lowpass', 1400, 500, 0.22, 0.55),
+  part(1976, BLADE, 0.6, 0.24, { at: 0.02 }),
+  noiseL('white', 'highpass', 3400, 5200, 0.3, 0.16, { at: 0.06 }),
+] });
+registerSfx('corehit', { label: '核心擊破：巨震＋玻璃＋低鳴', file: 'corehit', gain: 1, layers: [
+  thump(110, 32, 0.7, 1), noiseL('brown', 'lowpass', 520, 140, 0.6, 0.7),
+  part(2349, GLASS, 0.9, 0.3, { at: 0.03 }), part(131, BELL, 1.4, 0.42, { at: 0.05 }),
+] });
+registerSfx('shieldbreak', { label: '破盾：玻璃碎裂（噪聲＋高頻碎片）', file: 'shieldbreak', gain: 0.95, layers: [
+  noiseL('white', 'highpass', 3800, 6500, 0.28, 0.5, { attack: 0.003 }),
+  part(3136, GLASS, 0.7, 0.34), part(4186, GLASS, 0.55, 0.26, { at: 0.07 }),
+  part(5274, GLASS, 0.45, 0.2, { at: 0.15 }), thump(96, 44, 0.32, 0.5),
+] });
+registerSfx('lantern', { label: '提燈：玻璃輕響＋火焰氣息', file: 'lantern', gain: 0.65, layers: [
+  part(1568, GLASS, 0.5, 0.26),
+  noiseL('pink', 'bandpass', 420, 560, 0.7, 0.16, { q: 0.8, attack: 0.22 }),
+  tone(523, 523, 0.55, 0.12, { attack: 0.12 }),
+] });
+registerSfx('pressure', { label: '海嗣起手：水壓湧動＋氣泡', file: 'pressure', gain: 0.8, layers: [
+  tone(74, 46, 0.65, 0.6, { attack: 0.2 }),
+  noiseL('brown', 'lowpass', 260, 420, 0.65, 0.5, { attack: 0.2 }),
+  bubble(320, 880, 0.1, 0.14), bubble(260, 720, 0.26, 0.12), bubble(390, 990, 0.42, 0.1),
+] });
+registerSfx('skill-tribunal', { label: '審判庭技能：鐘聲＋燈火', file: 'skill-tribunal', gain: 0.9, layers: [
+  part(392, BELL, 1.5, 0.5), part(784, BELL, 1.1, 0.24, { at: 0.04 }),
+  part(1568, GLASS, 0.5, 0.2, { at: 0.02 }),
+  noiseL('pink', 'bandpass', 460, 640, 0.9, 0.18, { q: 0.8, attack: 0.25 }),
+] });
+registerSfx('skill-seaborn', { label: '海嗣技能：水壓＋氣泡湧升', file: 'skill-seaborn', gain: 0.9, layers: [
+  tone(68, 42, 0.9, 0.7, { attack: 0.18 }),
+  noiseL('pink', 'bandpass', 720, 260, 0.85, 0.42, { q: 0.9, attack: 0.15 }),
+  bubble(240, 760, 0.08, 0.16), bubble(330, 940, 0.24, 0.15),
+  bubble(210, 640, 0.4, 0.13), bubble(420, 1100, 0.55, 0.11),
+] });
+registerSfx('card', { label: '判令卡：紙面翻動＋終端機確認', file: 'card', gain: 0.7, layers: [
+  noiseL('pink', 'bandpass', 1800, 900, 0.2, 0.34, { q: 1.4, attack: 0.02 }),
+  mechClick(0.12, 0.36), part(988, BELL, 0.7, 0.2, { at: 0.14 }),
+] });
+registerSfx('trapped-sea', { label: '受困（海水）：吞沒＋氣泡下沉', file: 'trapped-sea', gain: 0.85, layers: [
+  tone(520, 170, 0.42, 0.4, { attack: 0.03 }),
+  noiseL('brown', 'lowpass', 640, 220, 0.5, 0.55, { attack: 0.04 }),
+  bubble(620, 300, 0.12, 0.13), bubble(480, 240, 0.3, 0.11),
+] });
+registerSfx('trapped-light', { label: '受困（燈光）：光牢嗡鳴＋玻璃', file: 'trapped-light', gain: 0.85, layers: [
+  tone(880, 860, 0.55, 0.22, { attack: 0.02 }),
+  tone(1318, 1290, 0.45, 0.12, { attack: 0.02 }),
+  part(2093, GLASS, 0.6, 0.26), thump(140, 70, 0.3, 0.4),
+] });
+registerSfx('tide', { label: '潮汐推進：浪聲湧上＋泡沫', file: 'tide', gain: 0.9, layers: [
+  noiseL('pink', 'lowpass', 320, 980, 0.95, 0.62, { attack: 0.34 }),
+  noiseL('brown', 'lowpass', 240, 380, 0.95, 0.5, { attack: 0.3 }),
+  noiseL('white', 'highpass', 2600, 3800, 0.6, 0.14, { at: 0.38, attack: 0.2 }),
+] });
+registerSfx('fulltide', { label: '滿潮決戰：低鳴＋遠鐘＋浪湧', file: 'fulltide', gain: 1, layers: [
+  tone(55, 55, 1.8, 0.72, { attack: 0.5 }), tone(82.4, 82.4, 1.8, 0.4, { attack: 0.5 }),
+  noiseL('brown', 'lowpass', 300, 640, 1.7, 0.6, { attack: 0.6 }),
+  part(196, BELL, 2, 0.36, { at: 0.15 }),
+] });
+registerSfx('territory', { label: '領地波紋：水面漣漪/燈火擴散', file: 'territory', gain: 0.55, layers: [
+  tone(660, 440, 0.4, 0.2, { attack: 0.03 }),
+  noiseL('pink', 'bandpass', 820, 520, 0.45, 0.2, { q: 1, attack: 0.08 }),
+] });
+registerSfx('promotion', { label: '升變：鐘聲上揚＋火焰', file: 'promotion', gain: 0.85, layers: [
+  part(523, BELL, 1, 0.36), part(784, BELL, 1.1, 0.32, { at: 0.14 }),
+  noiseL('pink', 'bandpass', 460, 720, 0.8, 0.18, { q: 0.8, attack: 0.2 }),
+  thump(110, 55, 0.4, 0.45, 0.14),
+] });
+registerSfx('summon', { label: '召喚：湧現＋泛音', file: 'summon', gain: 0.8, layers: [
+  noiseL('pink', 'bandpass', 380, 1100, 0.6, 0.36, { q: 1, attack: 0.18 }),
+  part(659, BELL, 0.9, 0.28, { at: 0.18 }), bubble(300, 820, 0.22, 0.1),
+] });
+registerSfx('rescue', { label: '解除受困/護盾恢復：燈火重燃', file: 'rescue', gain: 0.7, layers: [
+  part(1318, GLASS, 0.55, 0.26), tone(659, 659, 0.5, 0.16, { attack: 0.06 }),
+  noiseL('pink', 'bandpass', 440, 620, 0.6, 0.14, { q: 0.8, attack: 0.18 }),
+] });
+registerSfx('win', { label: '勝利結算：鐘聲琶音＋提燈', file: 'win', gain: 0.95, layers: [
+  part(523, BELL, 1.4, 0.4), part(659, BELL, 1.4, 0.38, { at: 0.17 }),
+  part(784, BELL, 1.5, 0.4, { at: 0.34 }), part(1047, BELL, 1.9, 0.44, { at: 0.53 }),
+  noiseL('pink', 'bandpass', 460, 660, 1.4, 0.16, { q: 0.8, attack: 0.3 }),
+  thump(98, 49, 0.6, 0.5, 0.53),
+] });
+registerSfx('lose', { label: '敗北結算：沉鐘＋海潮吞沒', file: 'lose', gain: 0.95, layers: [
+  part(392, BELL, 1.5, 0.4), part(330, BELL, 1.6, 0.38, { at: 0.24 }),
+  part(262, BELL, 2.1, 0.42, { at: 0.5 }),
+  noiseL('brown', 'lowpass', 280, 520, 1.9, 0.55, { at: 0.2, attack: 0.6 }),
+  tone(55, 49, 1.9, 0.5, { at: 0.5, attack: 0.4 }),
+] });
+
+// ---------- 四軌混音：master -> compressor -> destination；sfx/music 子匯流排 ----------
+// 語音軌走 HTMLAudio/speechSynthesis（file:// 下不經 WebAudio 以免 CORS 靜音），
+// 以 voiceTrackVolume() = 主音量 × 語音音量 套用，與其他軌同一套設定。
+let masterBus      = null;
+let sfxBus      = null;
+let musicBus      = null;
+let duckGain      = null;
+const DUCK_FACTOR = 0.6; // 語音時 BGM 降至 60%（-40%）
+let duckCount = 0;
+
+function ensureAudio()          {
+  try {
+    if (!audioCtx) {
+      const AC = (window       ).AudioContext || (window       ).webkitAudioContext;
+      if (!AC) return false;
+      audioCtx = new AC();
+      const comp = audioCtx.createDynamicsCompressor();
+      comp.threshold.value = -18; comp.knee.value = 24; comp.ratio.value = 12;
+      comp.attack.value = 0.003; comp.release.value = 0.25;
+      masterBus = audioCtx.createGain();
+      masterBus.connect(comp).connect(audioCtx.destination);
+      sfxBus = audioCtx.createGain(); sfxBus.connect(masterBus);
+      duckGain = audioCtx.createGain(); duckGain.gain.value = duckCount > 0 ? DUCK_FACTOR : 1;
+      musicBus = audioCtx.createGain();
+      musicBus.connect(duckGain).connect(masterBus);
+      applyMixerVolumes();
+    }
+    if (audioCtx.state === 'suspended') void audioCtx.resume();
+    return true;
+  } catch { return false; }
+}
+function applyMixerVolumes()       {
+  if (!audioCtx || !masterBus) return;
+  const t = audioCtx.currentTime;
+  const ramp = (node     , v        )       => {
+    node.gain.cancelScheduledValues(t);
+    node.gain.setTargetAtTime(Math.max(0, Math.min(1, v)), t, 0.03);
+  };
+  ramp(masterBus, (settings.masterVol ?? 80) / 100);
+  ramp(sfxBus, settings.sfxVol / 100);
+  ramp(musicBus, settings.musicVol / 100 * 0.55); // 預設克制：音樂軌上限再壓一級
+}
+function voiceTrackVolume()         {
+  return Math.max(0, Math.min(1, ((settings.masterVol ?? 80) / 100) * (settings.voiceVol / 100)));
+}
+/** Voice ducking：refcount 支援重疊語音；降 0.25s、回復較慢不搶耳。 */
+function duckBgm(on         )       {
+  duckCount = Math.max(0, duckCount + (on ? 1 : -1));
+  if (typeof document !== 'undefined' && document.body) {
+    document.body.dataset.ducking = duckCount > 0 ? 'on' : 'off';
+  }
+  if (!audioCtx || !duckGain) return;
+  const t = audioCtx.currentTime;
+  duckGain.gain.cancelScheduledValues(t);
+  duckGain.gain.setTargetAtTime(duckCount > 0 ? DUCK_FACTOR : 1, t, duckCount > 0 ? 0.09 : 0.32);
+}
+
+// ---------- 合成播放核心 ----------
+const noiseBuffers                      = {};
+function noiseBuffer(kind        )      {
+  if (noiseBuffers[kind]) return noiseBuffers[kind];
+  const len = audioCtx.sampleRate * 2;
+  const buffer = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+  const data = buffer.getChannelData(0);
+  let last = 0; let pinkState = [0, 0, 0];
+  for (let i = 0; i < len; i++) {
+    const white = Math.random() * 2 - 1;
+    if (kind === 'brown') { last = (last + 0.02 * white) / 1.02; data[i] = last * 3.5; }
+    else if (kind === 'pink') {
+      pinkState = [0.997 * pinkState[0] + 0.029 * white, 0.985 * pinkState[1] + 0.032 * white,
+        0.95 * pinkState[2] + 0.048 * white];
+      data[i] = (pinkState[0] + pinkState[1] + pinkState[2] + white * 0.05) * 1.6;
+    } else data[i] = white;
+  }
+  noiseBuffers[kind] = buffer;
+  return buffer;
+}
+function playLayer(layer          , defGain        , startAt        )       {
+  const at = startAt + (layer.at || 0);
+  const peak = Math.max(0.0002, layer.gain * defGain * 0.5);
+  const attack = layer.attack ?? 0.008;
+  const env = (gainNode     , dur        , level        )       => {
+    gainNode.gain.setValueAtTime(0.0001, at);
+    gainNode.gain.linearRampToValueAtTime(level, at + Math.min(attack, dur * 0.9));
+    gainNode.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+  };
+  const chain = (source     , gainNode     )       => {
+    if (layer.filter) {
+      const filter = audioCtx.createBiquadFilter();
+      filter.type = layer.filter;
+      filter.frequency.setValueAtTime(layer.filterFreq || 1000, at);
+      if (layer.filterEnd) {
+        filter.frequency.exponentialRampToValueAtTime(Math.max(30, layer.filterEnd), at + layer.dur);
+      }
+      filter.Q.value = layer.q ?? 0.7;
+      source.connect(filter).connect(gainNode).connect(sfxBus);
+    } else source.connect(gainNode).connect(sfxBus);
+  };
+  if (layer.kind === 'noise') {
+    const src = audioCtx.createBufferSource();
+    src.buffer = noiseBuffer(layer.noiseKind || 'white');
+    src.loop = true;
+    src.playbackRate.value = 0.9 + Math.random() * 0.2; // 微變化避免機械重複
+    const gain = audioCtx.createGain();
+    env(gain, layer.dur, peak);
+    chain(src, gain);
+    src.start(at, Math.random() * 1.2);
+    src.stop(at + layer.dur + 0.05);
+  } else if (layer.kind === 'partials') {
+    for (const [ratio, rel, durScale] of layer.partials || [[1, 1, 1]]) {
+      const osc = audioCtx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.value = (layer.freq || 440) * ratio;
+      const gain = audioCtx.createGain();
+      env(gain, layer.dur * durScale, peak * rel);
+      osc.connect(gain).connect(sfxBus);
+      osc.start(at);
+      osc.stop(at + layer.dur * durScale + 0.05);
+    }
+  } else {
+    const osc = audioCtx.createOscillator();
+    osc.type = layer.type || 'sine';
+    osc.frequency.setValueAtTime(layer.freq || 440, at);
+    if (layer.freqEnd && layer.freqEnd !== layer.freq) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(20, layer.freqEnd), at + layer.dur);
+    }
+    const gain = audioCtx.createGain();
+    env(gain, layer.dur, peak);
+    chain(osc, gain);
+    osc.start(at);
+    osc.stop(at + layer.dur + 0.05);
+  }
+}
+function playSynth(name        )          {
+  const def = SFX_REGISTRY[name];
+  if (!def || !ensureAudio()) return false;
+  try {
+    const now = audioCtx.currentTime + 0.01;
+    for (const layer of def.layers) playLayer(layer, def.gain, now);
+    return true;
+  } catch { return false; }
+}
+
+// ---------- 真實音檔自動替換：web/sfx/<name>.mp3 優先，其次 .ogg，缺檔用合成 ----------
+// 探測不阻塞、不報錯：首次播放先合成出聲、背景探測，探到檔案後續改播檔案；
+// 開啟音效時 probeAllSfx 分批預探，正式對局前多半已就緒。file:// 亦可（HTMLAudio）。
+                                                                                    
+const sfxFileCache                               = {};
+function probeSfxFile(name        )       {
+  if (sfxFileCache[name]) return;
+  const def = SFX_REGISTRY[name];
+  if (!def || typeof Audio === 'undefined') {
+    sfxFileCache[name] = { state: 'none', src: '', el: null };
+    return;
+  }
+  const entry               = { state: 'probing', src: '', el: null };
+  sfxFileCache[name] = entry;
+  const candidates = ['sfx/' + def.file + '.mp3', 'sfx/' + def.file + '.ogg'];
+  let idx = 0;
+  const attempt = ()       => {
+    if (idx >= candidates.length) { entry.state = 'none'; entry.el = null; return; }
+    try {
+      const elx = new Audio();
+      entry.el = elx;
+      elx.preload = 'metadata';
+      let settled = false;
+      const timer = window.setTimeout(() => { if (!settled) { settled = true; idx++; attempt(); } }, 4000);
+      elx.addEventListener('loadedmetadata', () => {
+        if (settled) return;
+        settled = true; clearTimeout(timer);
+        entry.state = 'ready'; entry.src = candidates[idx];
+      });
+      elx.addEventListener('error', () => {
+        if (settled) return;
+        settled = true; clearTimeout(timer); idx++; attempt();
+      });
+      elx.src = candidates[idx];
+    } catch { entry.state = 'none'; entry.el = null; }
+  };
+  attempt();
+}
+function probeAllSfx()       {
+  Object.keys(SFX_REGISTRY).forEach((name, i) => {
+    window.setTimeout(() => probeSfxFile(name), i * 40);
+  });
+}
+function playSfxFile(name        )          {
+  const entry = sfxFileCache[name];
+  const def = SFX_REGISTRY[name];
+  if (!entry || entry.state !== 'ready' || !def || typeof Audio === 'undefined') return false;
+  try {
+    const elx = new Audio(entry.src);
+    elx.volume = Math.max(0, Math.min(1,
+      ((settings.masterVol ?? 80) / 100) * (settings.sfxVol / 100) * def.gain));
+    const played = elx.play();
+    if (played && typeof played.catch === 'function') {
+      played.catch(() => { entry.state = 'none'; playSynth(name); });
+    }
+    return true;
+  } catch { return false; }
+}
+
+// ---------- 對外入口：別名解析（陣營）＋戰鬥音去重（防 sequencer/直呼重複觸發） ----------
+                        
+const BATTLE_SFX = new Set(['slide', 'land', 'move', 'blade', 'capture', 'corehit', 'shieldbreak',
+  'skill-tribunal', 'skill-seaborn', 'card', 'trapped-sea', 'trapped-light', 'tide', 'fulltide',
+  'territory', 'promotion', 'summon', 'rescue', 'lantern', 'pressure']);
+const lastSfxAt                         = {};
+function resolveSfxName(kind        , side         )         {
+  if (kind === 'skill') return side === 'seaborn' ? 'skill-seaborn' : 'skill-tribunal';
+  if (kind === 'trapped') return side === 'seaborn' ? 'trapped-light' : 'trapped-sea';
+  return kind;
+}
+function playSound(kind           , opts                                     = {})       {
+  if (!soundOn) return;
+  const name = resolveSfxName(kind, opts.side);
+  if (!SFX_REGISTRY[name]) return;
+  const now = Date.now();
+  if (!opts.force && BATTLE_SFX.has(name) && now - (lastSfxAt[name] || 0) < 420) return;
+  lastSfxAt[name] = now;
+  if (typeof document !== 'undefined' && document.body) document.body.dataset.sfxLast = name;
+  if (playSfxFile(name)) return;
+  probeSfxFile(name); // 背景探測，下次改播真實音檔
+  playSynth(name);
+}
+
+// web/modules/audio.ts — concatenation unit of the web bundle (see scripts/build-web.mjs).
+// Modules share one scope in bundle order; this file is not loaded directly
+// (ES modules would fail under file:// CORS), bundle.js is the artifact.
+// Audio Engine 階段C（與 synth.ts 分工）：本檔管「何時出聲」——動態 BGM
+// 三階段＋主畫面/結算氛圍、sequencer cue 對齊觸發、語音＋voice ducking、
+// 背景氛圍畫布；合成配方/混音/音檔探測在 synth.ts。
+
+// ---------- sequencer cue 對齊：起手(anticipation)/滑行(glide)/命中(impact)/波紋(settle) ----------
+// 每個 plan 只觸發一次（audioFired 去重）；skip/cancel 不補播；特效關閉走
+// instant 時仍播 impact/settle——音效與特效獨立可控（soundOn 單獨開關）。
+function playSeqCue(plan         , phase        )       {
+  const host = seqHost();
+  for (const cue of plan.audioCues) {
+    if (cue.phase !== phase) continue;
+    const key = cue.phase + ':' + cue.sound;
+    if (plan.audioFired.has(key)) continue;
+    plan.audioFired.add(key);
+    playSound(cue.sound, { side: plan.actorSide });
+    if (host) {
+      host.dataset.audioLast = cue.sound;
+      const hist = ((host.dataset.audioHistory || '') + ',' + cue.phase + ':' + cue.sound)
+        .split(',').filter(Boolean).slice(-24);
+      host.dataset.audioHistory = hist.join(',');
+    }
+  }
+  if (phase === 'impact' || phase === 'settle') updateBgmStage();
+}
+
+// ---------- 動態 BGM：主畫面/開局偵察/中盤交火/滿潮決戰/結算，層增益交叉淡化 ----------
+// 連續節點常駐（海浪/提燈嗡鳴/pad/脈衝/張力低鳴/稀疏鐘聲），切階段只 ramp
+// 各層增益（setTargetAtTime tau 0.9，約 2.7s 平滑交叉淡化），不重建節點不爆音。
+                       
+                                                       
+                                                                  
+ 
+const BGM_STAGES                              = {
+  home: { label: '主畫面：稀疏提燈氛圍', sea: 0.5, hum: 0.5, pad: 0.35, pulse: 0, tension: 0, bell: 0.7, seaFilter: 380 },
+  scout: { label: '開局偵察：海浪＋提燈＋稀疏鐘聲', sea: 0.55, hum: 0.55, pad: 0.4, pulse: 0, tension: 0, bell: 0.55, seaFilter: 420 },
+  battle: { label: '中盤交火：節奏脈衝層加入', sea: 0.5, hum: 0.45, pad: 0.5, pulse: 0.65, tension: 0.18, bell: 0.25, seaFilter: 520 },
+  fulltide: { label: '滿潮決戰：張力低鳴＋密集脈衝', sea: 0.72, hum: 0.3, pad: 0.42, pulse: 0.9, tension: 0.85, bell: 0.12, seaFilter: 680 },
+  'settlement-win': { label: '結算勝利：燈火回暖', sea: 0.38, hum: 0.6, pad: 0.55, pulse: 0, tension: 0, bell: 0.8, seaFilter: 360 },
+  'settlement-lose': { label: '結算敗北：潮聲沉降', sea: 0.66, hum: 0.25, pad: 0.3, pulse: 0, tension: 0.4, bell: 0.2, seaFilter: 300 },
+};
+/** 純函數階段判定（可測）：回合＋局勢（損失/破盾提前進中盤）。 */
+function bgmStageFor(view        , round        , lateRound        , over         ,
+  winner               , mine        , lostCount        , shieldBroken         )         {
+  if (over) return winner === mine ? 'settlement-win' : 'settlement-lose';
+  if (view !== 'game') return 'home';
+  if (round >= lateRound) return 'fulltide';
+  if (round >= 8 || lostCount >= 6 || shieldBroken) return 'battle';
+  return 'scout';
+}
+let bgmStageDesired = 'home';
+let bgmStageApplied = '';
+                    
+                                                                            
+                   
+ 
+let bgmNodes                  = null;
+
+function updateBgmStage()       {
+  const lost = state.pieces.filter((p) => !p.alive).length;
+  const shieldBroken = state.pieces.some((p) => p.alive && p.type === 'king' && !p.shield) &&
+    state.round < lateGameRoundFor(state.difficulty);
+  const stage = bgmStageFor(currentView, state.round, lateGameRoundFor(state.difficulty),
+    isOver(), effectiveWinner(), mySide, lost, shieldBroken);
+  bgmStageDesired = stage;
+  if (typeof document !== 'undefined' && document.body) {
+    if (document.body.dataset.bgmStage !== stage) document.body.dataset.bgmStage = stage;
+    if (!document.body.dataset.ducking) document.body.dataset.ducking = 'off';
+  }
+  if (!bgmNodes || !audioCtx || bgmStageApplied === stage) return;
+  bgmStageApplied = stage;
+  const def = BGM_STAGES[stage];
+  const t = audioCtx.currentTime;
+  for (const key of ['sea', 'hum', 'pad', 'pulse', 'tension', 'bell']) {
+    bgmNodes.layers[key].gain.setTargetAtTime(def[key                     ]          , t, 0.9);
+  }
+  bgmNodes.seaFilter.frequency.setTargetAtTime(def.seaFilter, t, 0.9);
+}
+function bgmNote(freq        , dur        , gain        , dest     , type = 'sine')       {
+  if (!audioCtx) return;
+  const t = audioCtx.currentTime + 0.02;
+  const osc = audioCtx.createOscillator();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, t);
+  const g = audioCtx.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.linearRampToValueAtTime(gain, t + 0.015);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  osc.connect(g).connect(dest);
+  osc.start(t); osc.stop(t + dur + 0.05);
+}
+function bgmPulseStep()       {
+  if (!bgmNodes || !settings.music) return;
+  const stage = bgmStageDesired;
+  const step = bgmNodes.step++;
+  const def = BGM_STAGES[stage];
+  // 節奏層：中盤稀疏心跳式脈衝，滿潮加密＋低鐘。
+  const pattern = stage === 'fulltide' ? [1, 0, 1, 0, 1, 1, 0, 1] : [1, 0, 0, 1, 0, 0, 1, 0];
+  if (def.pulse > 0 && pattern[step % 8]) {
+    bgmNote(92, 0.32, 0.5, bgmNodes.layers.pulse);
+    if (stage === 'fulltide' && step % 16 === 0) bgmNote(196, 1.6, 0.16, bgmNodes.layers.pulse);
+  }
+  // 稀疏鐘聲：主畫面/偵察/勝利結算的提燈氛圍（五聲音階隨機，不搶戲）。
+  if (def.bell > 0.4 && Math.random() < 0.16) {
+    const scale = [523.25, 587.33, 659.25, 783.99, 880];
+    bgmNote(scale[Math.floor(Math.random() * scale.length)], 1.8, 0.07, bgmNodes.layers.bell);
+  }
+}
+function setMusic(on         )       {
+  try {
+    if (!on) {
+      if (bgmNodes) {
+        const nodes = bgmNodes;
+        bgmNodes = null;
+        bgmStageApplied = '';
+        if (nodes.timer) clearInterval(nodes.timer         );
+        if (audioCtx) {
+          const t = audioCtx.currentTime;
+          for (const key of Object.keys(nodes.layers)) {
+            nodes.layers[key].gain.setTargetAtTime(0.0001, t, 0.25);
+          }
+        }
+        window.setTimeout(() => nodes.stop(), 900);
+      }
+      return;
+    }
+    if (!ensureAudio() || !musicBus) return;
+    applyMixerVolumes();
+    if (bgmNodes) { updateBgmStage(); return; }
+    const layer = ()      => {
+      const g = audioCtx.createGain();
+      g.gain.value = 0.0001;
+      g.connect(musicBus);
+      return g;
+    };
+    const layers                      = {
+      sea: layer(), hum: layer(), pad: layer(), pulse: layer(), tension: layer(), bell: layer(),
+    };
+    const sources        = [];
+    // 海浪：棕噪聲循環＋低通，慢 swell LFO。
+    const sea = audioCtx.createBufferSource();
+    sea.buffer = noiseBuffer('brown'); sea.loop = true;
+    const seaFilter = audioCtx.createBiquadFilter();
+    seaFilter.type = 'lowpass'; seaFilter.frequency.value = 420;
+    const swell = audioCtx.createGain(); swell.gain.value = 0.62;
+    const lfo = audioCtx.createOscillator(); lfo.frequency.value = 0.09;
+    const lfoGain = audioCtx.createGain(); lfoGain.gain.value = 0.34;
+    lfo.connect(lfoGain).connect(swell.gain);
+    sea.connect(seaFilter).connect(swell).connect(layers.sea);
+    sea.start(); lfo.start(); sources.push(sea, lfo);
+    // 提燈嗡鳴＋暖 pad（A-C-E，審判庭燈火和聲）。
+    for (const [freq, gain, dest, type] of [
+      [196, 0.05, layers.hum, 'sine'], [293.66, 0.02, layers.hum, 'sine'],
+      [220, 0.028, layers.pad, 'triangle'], [261.63, 0.024, layers.pad, 'triangle'],
+      [329.63, 0.02, layers.pad, 'triangle'],
+      [55, 0.16, layers.tension, 'sine'], [58.27, 0.1, layers.tension, 'sine'],
+      [155.56, 0.035, layers.tension, 'triangle'],
+    ]                                   ) {
+      const osc = audioCtx.createOscillator();
+      osc.type = type; osc.frequency.value = freq;
+      const g = audioCtx.createGain(); g.gain.value = gain;
+      osc.connect(g).connect(dest);
+      osc.start(); sources.push(osc);
+    }
+    const timer = typeof window.setInterval === 'function'
+      ? window.setInterval(bgmPulseStep, 480) : null;
+    bgmNodes = {
+      layers, seaFilter, timer, step: 0,
+      stop: () => {
+        for (const src of sources) { try { src.stop(); } catch { /* already stopped */ } }
+        for (const key of Object.keys(layers)) { try { layers[key].disconnect(); } catch { /* noop */ } }
+      },
+    };
+    bgmStageApplied = '';
+    updateBgmStage();
+  } catch { /* music is optional; never break the game for it */ }
+}
+
+// ---------- voice: original JP lines, mp3 -> speechSynthesis -> subtitle ----------
+                                                                                         
+const VOICE_LINES              = [
+  { id: 'login-01', file: 'login-01.mp3', trigger: 'login', ja: 'ドクター、提灯は点っています。海岸線を守りましょう。', zh: 'Doctor，提燈已點上。守住海岸線。' },
+  { id: 'login-02', file: 'login-02.mp3', trigger: 'login', ja: '潮が満ちてきます。判決の準備を。', zh: '海潮正在漲。準備判決。' },
+  { id: 'start-01', file: 'start-01.mp3', trigger: 'start', ja: '一歩目から、退きません。', zh: '從第一步起，不退。' },
+  { id: 'start-02', file: 'start-02.mp3', trigger: 'start', ja: '深海へ帰る道は、私が照らします。', zh: '退回深海的路，由我照亮。' },
+  { id: 'select-01', file: 'select-01.mp3', trigger: 'select', ja: 'はい、ここにいます。', zh: '是，我在這裡。' },
+  { id: 'select-02', file: 'select-02.mp3', trigger: 'select', ja: '指示を、ドクター。', zh: '請指示，Doctor。' },
+  { id: 'move-01', file: 'move-01.mp3', trigger: 'move', ja: '進みます。灯りは絶やしません。', zh: '前進。燈火不會熄。' },
+  { id: 'move-02', file: 'move-02.mp3', trigger: 'move', ja: '足元に気をつけて。海水が近い。', zh: '小心腳下，海水很近。' },
+  { id: 'skill-01', file: 'skill-01.mp3', trigger: 'skill', ja: '灯火の届く場所は、審判庭の領地です。', zh: '燈火所至，皆為審判庭的領地。' },
+  { id: 'skill-02', file: 'skill-02.mp3', trigger: 'skill', ja: '細剣と手炮、どちらも判決のため。', zh: '細劍與手炮，都是為了判決。' },
+  { id: 'trapped-01', file: 'trapped-01.mp3', trigger: 'trapped', ja: '海水に足を取られました……次で取り返します。', zh: '海水纏住了腳步……下一回合討回來。' },
+  { id: 'trapped-02', file: 'trapped-02.mp3', trigger: 'trapped', ja: '動けなくても、提灯は掲げ続けます。', zh: '即使動不了，也會繼續舉著提燈。' },
+  { id: 'capture-01', file: 'capture-01.mp3', trigger: 'capture', ja: '判決、執行。', zh: '判決，執行。' },
+  { id: 'capture-02', file: 'capture-02.mp3', trigger: 'capture', ja: '一格、押し戻しました。', zh: '又退回去一格。' },
+  { id: 'shield-01', file: 'shield-01.mp3', trigger: 'breakShield', ja: '護盾が砕けました。今です、ドクター。', zh: '護盾碎了。就是現在，Doctor。' },
+  { id: 'shield-02', file: 'shield-02.mp3', trigger: 'breakShield', ja: '核心が見えました。あと一押し。', zh: '看見核心了。再推一步。' },
+  { id: 'win-01', file: 'win-01.mp3', trigger: 'win', ja: '満潮は退きました。海岸線は守られました。', zh: '滿潮已退。海岸線，守住了。' },
+  { id: 'win-02', file: 'win-02.mp3', trigger: 'win', ja: '提灯は、消えていません。', zh: '提燈，沒有熄。' },
+  { id: 'lose-01', file: 'lose-01.mp3', trigger: 'lose', ja: '今回は潮に負けました。次は、もっと堅く。', zh: '這次輸給了海潮。下一次，我們會更堅定。' },
+  { id: 'lose-02', file: 'lose-02.mp3', trigger: 'lose', ja: '退くのは今日だけです。必ず戻ります。', zh: '退卻只有今天。一定會回來。' },
+  { id: 'idle-01', file: 'idle-01.mp3', trigger: 'idle', ja: 'ドクター、潮の音が聞こえますか。', zh: 'Doctor，聽得見潮聲嗎？' },
+  { id: 'idle-02', file: 'idle-02.mp3', trigger: 'idle', ja: '古いレコードの音を、思い出していました。', zh: '想起了舊唱片的聲音。' },
+  { id: 'card-01', file: 'card-01.mp3', trigger: 'card', ja: '判令は下りました。', zh: '判令已下。' },
+  { id: 'tide-01', file: 'tide-01.mp3', trigger: 'tide', ja: '満潮決戦が近づいています。護盾は消えます。', zh: '滿潮決戰將至，護盾將消散。' },
+  { id: 'down-01', file: 'down-01.mp3', trigger: 'ireneDown', ja: 'まだ立てます……提灯を託します、前へ。', zh: '我還站得起來……提燈交給你們，繼續前進。' },
+  { id: 'threat-01', file: 'threat-01.mp3', trigger: 'threat', ja: '警告です、ドクター。核心が狙われています。', zh: '警告，Doctor。核心正在被盯上。' },
+];
+function voiceLineFor(trigger        )                   {
+  const pool = VOICE_LINES.filter((v) => v.trigger === trigger);
+  if (!pool.length) return null;
+  return pool[(state.turnIndex + state.round) % pool.length];
+}
+function renderSubtitle()       {
+  const sub = el('subtitle');
+  if (!sub) return;
+  const show = settings.subtitle && subtitleText.length > 0;
+  sub.className = show ? 'show' : '';
+  sub.textContent = show ? '艾麗妮：「' + subtitleText + '」' : '';
+}
+function speakFallback(line           )       {
+  try {
+    const synth = (window       ).speechSynthesis;
+    if (!synth || typeof (window       ).SpeechSynthesisUtterance !== 'function') return;
+    const utter = new (window       ).SpeechSynthesisUtterance(line.ja);
+    utter.lang = 'ja-JP';
+    utter.rate = 0.95;
+    utter.volume = voiceTrackVolume();
+    const voices = typeof synth.getVoices === 'function' ? synth.getVoices() : [];
+    const ja = voices.find((v     ) => String(v.lang || '').toLowerCase().startsWith('ja'));
+    if (ja) utter.voice = ja;
+    duckBgm(true);
+    let unducked = false;
+    const unduck = ()       => { if (!unducked) { unducked = true; duckBgm(false); } };
+    utter.onend = unduck;
+    utter.onerror = unduck;
+    window.setTimeout(unduck, 4000 + line.ja.length * 220); // safety if onend never fires
+    synth.speak(utter);
+  } catch { /* subtitle already shown */ }
+}
+function playVoice(trigger        , force = false)       {
+  const line = voiceLineFor(trigger);
+  if (!line) return;
+  const now = Date.now();
+  if (!force) {
+    if (!settings.voice) { subtitleText = settings.lines ? line.zh : subtitleText; renderSubtitle(); return; }
+    if (now - lastVoiceAt < 2600) return; // global anti-spam cooldown
+    if ((voiceCooldownUntil[trigger] || 0) > now) return;
+  }
+  lastVoiceAt = now;
+  voiceCooldownUntil[trigger] = now + (trigger === 'select' || trigger === 'move' ? 9000 : 5000);
+  subtitleText = line.zh;
+  renderSubtitle();
+  // Priority: web/voice/<file>.mp3 -> speechSynthesis (ja) -> subtitle only.
+  try {
+    if (typeof Audio === 'undefined') { speakFallback(line); return; }
+    const audio = new Audio('voice/' + line.file);
+    audio.volume = voiceTrackVolume();
+    let fellBack = false;
+    let ducking = false;
+    const unduck = ()       => { if (ducking) { ducking = false; duckBgm(false); } };
+    const fallback = ()       => { unduck(); if (!fellBack) { fellBack = true; speakFallback(line); } };
+    audio.addEventListener('playing', () => { if (!ducking) { ducking = true; duckBgm(true); } });
+    audio.addEventListener('ended', unduck);
+    audio.addEventListener('pause', unduck);
+    audio.addEventListener('error', fallback);
+    const played = audio.play();
+    if (played && typeof played.catch === 'function') played.catch(fallback);
+  } catch { speakFallback(line); }
+}
+function detectShieldBreak()       {
+  for (const p of state.pieces) {
+    if (p.type !== 'king') continue;
+    const before = shieldPrev[p.side];
+    if (before === true && p.alive && !p.shield) {
+      playVoice('breakShield');
+      // 破盾音效由 sequencer impact cue（shieldbreak）觸發，避免重複。
+      setFx(p.x, p.y, 'shieldbreak', p.side === 'tribunal' ? 'seaborn' : 'tribunal');
+      screenFx('shieldbreak');
+    }
+    shieldPrev[p.side] = p.shield;
+  }
+}
+
+
+// ---------- ambience canvas（背景氛圍畫面；BGM 見上方） ----------
+let ambienceStarted = false;
+function startAmbience()       {
+  if (ambienceStarted) return;
+  const canvas = el('ambience')                            ;
+  if (!canvas || typeof canvas.getContext !== 'function') return;
+  if (typeof window.requestAnimationFrame !== 'function') return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ambienceStarted = true;
+                                                                                             
+                                                                         
+  let motes         = [];
+  let sparkles            = [];
+  let ambienceDpr = 1;
+  let ambienceW = 800;
+  let ambienceH = 600;
+  const resize = ()       => {
+    ambienceW = window.innerWidth || 800;
+    ambienceH = window.innerHeight || 600;
+    ambienceDpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+    canvas.width = Math.round(ambienceW * ambienceDpr);
+    canvas.height = Math.round(ambienceH * ambienceDpr);
+    canvas.style.width = ambienceW + 'px';
+    canvas.style.height = ambienceH + 'px';
+    const areaScale = Math.min(1.6, Math.max(0.55, ambienceW * ambienceH / 900000));
+    motes = Array.from({ length: Math.round(118 * areaScale) }, () => {
+      const depth = Math.random();
+      return {
+        x: Math.random() * ambienceW, y: Math.random() * ambienceH,
+        r: 0.55 + depth * 2.3, v: 0.07 + depth * 0.34,
+        drift: Math.random() * 6.28, depth,
+      };
+    });
+    sparkles = Array.from({ length: Math.round(72 * areaScale) }, () => ({
+      x: Math.random() * ambienceW,
+      y: ambienceH * (0.58 + Math.random() * 0.4),
+      phase: Math.random() * 6.28, size: 2 + Math.random() * 7,
+    }));
+  };
+  resize();
+  if (typeof window.addEventListener === 'function') window.addEventListener('resize', resize);
+  let t = 0;
+  let lastFrame = 0;
+  const frame = (now = 0)       => {
+    window.requestAnimationFrame(frame);
+    if (!settings.ambience || settings.reduced || !settings.anim) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    // Phone protection: if frames are consistently slow, draw every other
+    // frame's worth of motion instead of piling up work.
+    if (lastFrame && now - lastFrame > 42 && Math.floor(now / 16) % 2 === 0) return;
+    lastFrame = now;
+    t += 0.016;
+    ctx.setTransform(ambienceDpr, 0, 0, ambienceDpr, 0, 0);
+    ctx.clearRect(0, 0, ambienceW, ambienceH);
+    const lush = fxLevel() === 'high';
+    // Distant coast: horizon glow, tribunal tower windows, lighthouse beam.
+    const horizon = ambienceH * 0.62;
+    const skyGlow = ctx.createLinearGradient(0, 0, 0, horizon);
+    skyGlow.addColorStop(0, 'rgba(159,216,222,0.035)');
+    skyGlow.addColorStop(0.72, 'rgba(242,193,78,0.045)');
+    skyGlow.addColorStop(1, 'rgba(30,110,126,0.10)');
+    ctx.fillStyle = skyGlow;
+    ctx.fillRect(0, 0, ambienceW, horizon);
+    ctx.fillStyle = 'rgba(10,14,15,0.34)';
+    for (let i = 0; i < (lush ? 7 : 4); i++) {
+      const x = ambienceW * (0.04 + i * 0.145);
+      const towerH = 54 + ((i * 37) % 72);
+      ctx.fillRect(x, horizon - towerH, 26 + (i % 3) * 9, towerH);
+      ctx.fillStyle = 'rgba(255,233,168,0.34)';
+      for (let wy = horizon - towerH + 12; wy < horizon - 10; wy += 17) {
+        if ((Math.floor(wy) + i) % 3 !== 0) ctx.fillRect(x + 6 + (i % 2) * 8, wy, 3, 4);
+      }
+      ctx.fillStyle = 'rgba(10,14,15,0.34)';
+    }
+    const lampX = ambienceW * 0.86;
+    const lampY = horizon - 118;
+    ctx.fillStyle = 'rgba(10,14,15,0.52)';
+    ctx.beginPath();
+    ctx.moveTo(lampX - 13, horizon); ctx.lineTo(lampX - 6, lampY);
+    ctx.lineTo(lampX + 7, lampY); ctx.lineTo(lampX + 15, horizon); ctx.closePath(); ctx.fill();
+    const beamAngle = Math.sin(t * 0.22) * 0.38 - 0.12;
+    ctx.save();
+    ctx.translate(lampX, lampY + 4);
+    ctx.rotate(beamAngle);
+    const beam = ctx.createLinearGradient(0, 0, -ambienceW * 0.42, 0);
+    beam.addColorStop(0, 'rgba(255,246,216,0.20)');
+    beam.addColorStop(1, 'rgba(255,246,216,0)');
+    ctx.fillStyle = beam;
+    ctx.beginPath();
+    ctx.moveTo(0, 0); ctx.lineTo(-ambienceW * 0.42, -34); ctx.lineTo(-ambienceW * 0.42, 34);
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
+    ctx.beginPath(); ctx.arc(lampX, lampY + 4, 5, 0, 6.29);
+    ctx.fillStyle = 'rgba(255,246,216,0.82)'; ctx.fill();
+    // Fog bands at three depths.
+    for (let i = 0; i < (lush ? 5 : 3); i++) {
+      const y = ambienceH * (0.16 + i * 0.17) + Math.sin(t * (0.22 + i * 0.05) + i) * (8 + i * 3);
+      ctx.fillStyle = 'rgba(184,184,178,' + (0.028 + i * 0.009) + ')';
+      ctx.fillRect(-30, y, ambienceW + 60, 34 + i * 13);
+    }
+    // Lantern motes / sea foam motes in depth layers.
+    for (const mote of motes) {
+      if (!lush && mote.depth < 0.42) continue;
+      mote.y -= mote.v;
+      mote.x += Math.sin(t * (0.7 + mote.depth) + mote.drift) * (0.12 + mote.depth * 0.28);
+      if (mote.y < -5) { mote.y = ambienceH + 5; mote.x = Math.random() * ambienceW; }
+      const seaSide = mote.x > ambienceW * 0.58;
+      ctx.beginPath();
+      ctx.arc(mote.x, mote.y, mote.r, 0, 6.29);
+      ctx.fillStyle = seaSide
+        ? 'rgba(159,216,222,' + (0.16 + mote.depth * 0.34) + ')'
+        : 'rgba(242,193,78,' + (0.20 + mote.depth * 0.42) + ')';
+      ctx.fill();
+      if (lush && mote.depth > 0.82) {
+        ctx.beginPath(); ctx.arc(mote.x, mote.y, mote.r * 2.7, 0, 6.29);
+        ctx.fillStyle = seaSide ? 'rgba(127,212,242,0.055)' : 'rgba(242,193,78,0.065)';
+        ctx.fill();
+      }
+    }
+    // Sea surface sparkles below the horizon.
+    ctx.lineWidth = 1.2;
+    for (const sparkle of sparkles) {
+      const alpha = 0.08 + 0.22 * (0.5 + 0.5 * Math.sin(t * 1.7 + sparkle.phase));
+      ctx.strokeStyle = 'rgba(191,243,245,' + alpha + ')';
+      ctx.beginPath();
+      ctx.moveTo(sparkle.x - sparkle.size, sparkle.y);
+      ctx.lineTo(sparkle.x + sparkle.size, sparkle.y + Math.sin(t + sparkle.phase) * 1.6);
+      ctx.stroke();
+    }
+    // Foreground reef silhouettes + layered wave lines.
+    ctx.fillStyle = 'rgba(8,12,13,0.42)';
+    ctx.beginPath();
+    ctx.moveTo(0, ambienceH);
+    for (let x = 0; x <= ambienceW; x += 46) {
+      ctx.lineTo(x, ambienceH - 18 - Math.abs(Math.sin(x * 0.018 + 1.4)) * 34);
+    }
+    ctx.lineTo(ambienceW, ambienceH); ctx.closePath(); ctx.fill();
+    for (let row = 0; row < (lush ? 4 : 2); row++) {
+      ctx.beginPath();
+      ctx.strokeStyle = 'rgba(47,212,196,' + (0.22 - row * 0.035) + ')';
+      ctx.lineWidth = 1.6 - row * 0.18;
+      const baseY = ambienceH - 22 - row * 17;
+      for (let x = 0; x <= ambienceW; x += 14) {
+        const y = baseY + Math.sin(x * 0.02 + t * (1.05 + row * 0.38)) * (3.4 + row);
+        if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+  };
+  window.requestAnimationFrame(frame);
+}
+
+// web/modules/online.ts — concatenation unit of the web bundle (see scripts/build-web.mjs).
+// Modules share one scope in bundle order; this file is not loaded directly
+// (ES modules would fail under file:// CORS), bundle.js is the artifact.
+// connection indicator + online lobby/matchbar presentation.
 function renderConn()       {
   const dot = el('conn-dot');
   const label = el('conn-label');
@@ -2194,7 +4869,10 @@ function reconnectNow()       {
   render();
 }
 
-
+// web/modules/board.ts — concatenation unit of the web bundle (see scripts/build-web.mjs).
+// Modules share one scope in bundle order; this file is not loaded directly
+// (ES modules would fail under file:// CORS), bundle.js is the artifact.
+// board rendering, command panel, skills/cards UI.
 const boardEl = document.getElementById('board')               ;
 const statusEl = document.getElementById('status')               ;
 const skillsEl = document.getElementById('skills')               ;
@@ -2214,18 +4892,17 @@ function myTurn()          {
 }
 
 function render()       {
-  const counts = terrainCounts(state);
   const threat = !effectiveWinner() && !isOver() ? mainThreat(state, mySide) : null;
-  const modeLabel = mode === 'offline' ? '離線單人' : mode === 'cloud' ? '雲端存檔' : '連線房間 ' + roomCode;
+  // 階段 D: detail moved to the tactical HUD (resources/tug/countdown/
+  // shields); statusEl keeps only a short aria-live announcement.
   statusEl.textContent =
-    modeLabel + '｜第 ' + state.round + ' 回合｜' +
-    (isOver() ? (effectiveWinner() ? (effectiveWinner() === mySide ? '勝利' : '敗北') + '（' + (endReasonText || state.endReason || '') + '）' : '和局（' + (endReasonText || state.endReason || '') + '）')
-      : myTurn() ? (state.phase === 'move' ? '你的回合：移動' : '你的回合：可放一次技能或結束回合')
+    '第 ' + state.round + ' 回合｜' +
+    (isOver() ? (effectiveWinner() ? (effectiveWinner() === mySide ? '勝利' : '敗北') : '和局')
+      : myTurn() ? (state.phase === 'move' ? '你的回合：移動' : '你的回合：技能')
       : mode === 'online' ? '等待對手' : '海嗣行動中') +
     '｜燈火 ' + state.resources.tribunal + '／潮力 ' + state.resources.seaborn +
-    '｜燈光 ' + counts.light + ' 海水 ' + counts.sea +
-    (state.pendingTide ? '｜領地預告 ' + 'abcdefgh'[state.pendingTide.x] + (8 - state.pendingTide.y) : '') +
     (threat && state.turn !== mySide ? '｜警告：' + describeMove(threat) : '');
+  renderTacticalHud();
   const moves = myTurn() && state.phase === 'move' && !spectating ? legalMoves(state) : [];
   const targets = selected ? moves.filter((m) => m.pieceId === selected) : [];
   const previewCells = new Set        ();
@@ -2244,6 +4921,7 @@ function render()       {
     (settings.anim && !settings.reduced ? ' anim' : '') +
     (isOver() && effectiveWinner() ? (effectiveWinner() === mySide ? ' over-win' : ' over-lose') : '');
   applyBodyClasses();
+  updateBgmStage(); // 回合/局勢推進 BGM 階段（偵察→交火→滿潮→結算）
   updateTideBanner();
   const banner = el('result-banner');
   if (banner) {
@@ -2400,13 +5078,19 @@ function render()       {
       cell.setAttribute('aria-label', labelParts.join('，'));
       if (piece && piece.id === selected) cell.setAttribute('aria-pressed', 'true');
       cell.addEventListener('click', () => { focusPos = { x, y }; pendingFocus = true; onCell(x, y); });
+      cell.addEventListener('mouseenter', () => hoverCellPreview(x, y));
+      cell.addEventListener('mouseleave', () => leaveCellPreview(x, y));
+      cell.addEventListener('focus', () => hoverCellPreview(x, y));
+      cell.addEventListener('touchstart', () => { pvTouchAt = Date.now(); });
       cell.addEventListener('keydown', (e) => onCellKey(e, x, y));
       cellEls[y][x] = cell;
       boardEl.appendChild(cell);
     }
   }
-  if (showFx && lastFx) spawnBoardFx(lastFx.kind, lastFx.side, lastFx.skill, lastFx.x, lastFx.y);
+  // Sequencer owns impact particles for event-stream steps; board keeps cell FX.
+  if (showFx && lastFx && !seqConsumeBoardFxSuppress()) spawnBoardFx(lastFx.kind, lastFx.side, lastFx.skill, lastFx.x, lastFx.y);
   fxFresh = false;
+  seqApplyMask(); // arriving piece stays hidden until its glide lands
   renderSkills();
   renderCards();
   renderSelectedArt();
@@ -2425,6 +5109,8 @@ function render()       {
   const declineBtn = el('draw-decline')                            ;
   if (declineBtn) declineBtn.hidden = !(mode === 'online' && drawOfferBy && drawOfferBy !== myUserId);
   renderSettlement();
+  applyPreviewOverlay(activeTacticalPreview());
+  renderPreviewPanel(activeTacticalPreview());
   renderOnlineLobby();
   renderOnlineMatchbar();
   renderSubtitle();
@@ -2587,6 +5273,13 @@ function renderCommandPanel()       {
           (previewSkill && previewSkill.label === action.label ? ' previewing' : '');
         btn.setAttribute('type', 'button');
         btn.textContent = (previewSkill && previewSkill.label === action.label ? '確認施放｜' : '預覽｜') + displayLabel(action.label);
+        const pvSum = pvSkillSummary(action);
+        if (pvSum) {
+          const sum = document.createElement('span');
+          sum.className = 'pv-inline';
+          sum.textContent = pvSum;
+          btn.appendChild(sum);
+        }
         btn.setAttribute('aria-label', btn.textContent);
         const preview = ()       => {
           if (!previewSkill || previewSkill.label !== action.label) {
@@ -2608,6 +5301,15 @@ function renderCommandPanel()       {
         targets.appendChild(btn);
       }
       main.appendChild(targets);
+      if (previewSkill) {
+        const pv = activeTacticalPreview();
+        if (pv && pv.kind === 'skill') {
+          const detail = document.createElement('div');
+          detail.className = 'pv-command-detail';
+          detail.textContent = pv.chips.map((c) => c.text).join('｜');
+          main.appendChild(detail);
+        }
+      }
     }
     const ops = document.createElement('div'); ops.className = 'command-ops';
     const mkOp = (enLabel        , zh        , fn            , disabled = false)       => {
@@ -2702,6 +5404,13 @@ function renderSkills()       {
       desc.textContent = SKILL_DEFS[piece.side][piece.type].desc;
       btn.appendChild(desc);
     }
+    const pvSum = pvSkillSummary(skill);
+    if (pvSum) {
+      const sum = document.createElement('span');
+      sum.className = 'pv-inline';
+      sum.textContent = '預覽：' + pvSum;
+      btn.appendChild(sum);
+    }
     btn.setAttribute('aria-label', displayLabel(skill.label) + '，' + meta.textContent);
     const previewThis = ()       => {
       if (!previewSkill || previewSkill.label !== skill.label) {
@@ -2712,6 +5421,13 @@ function renderSkills()       {
     btn.addEventListener('mouseenter', previewThis);
     btn.addEventListener('focus', previewThis);
     btn.addEventListener('click', () => {
+      // Touch has no hover: first tap previews, second tap casts.
+      if (pvIsTouchClick() && (!previewSkill || previewSkill.label !== skill.label)) {
+        previewThis();
+        message = '技能預覽：' + displayLabel(skill.label) + '。再點一次確認施放。';
+        render();
+        return;
+      }
       pendingFocus = true;
       castWithCharge('skill', skill.pieceId, {
         kind: 'skill', pieceId: skill.pieceId,
@@ -2790,6 +5506,13 @@ function renderCards()       {
     const short = card.label.startsWith(card.cardName + '：')
       ? card.label.slice(card.cardName.length + 1) : card.label;
     btn.textContent = displayLabel(short);
+    const pvSum = pvCardSummary(card);
+    if (pvSum) {
+      const sum = document.createElement('span');
+      sum.className = 'pv-inline';
+      sum.textContent = '預覽：' + pvSum;
+      btn.appendChild(sum);
+    }
     btn.setAttribute('aria-label', '打出判令卡 ' + displayLabel(card.label));
     const previewThisCard = ()       => {
       if (!previewCard || previewCard.label !== card.label) {
@@ -2800,6 +5523,12 @@ function renderCards()       {
     btn.addEventListener('mouseenter', previewThisCard);
     btn.addEventListener('focus', previewThisCard);
     btn.addEventListener('click', () => {
+      if (pvIsTouchClick() && (!previewCard || previewCard.label !== card.label)) {
+        previewThisCard();
+        message = '判令卡預覽：' + displayLabel(card.label) + '。再點一次確認打出。';
+        render();
+        return;
+      }
       pendingFocus = true;
       say('card');
       castWithCharge('card', commandPieceId, {
@@ -2812,13 +5541,61 @@ function renderCards()       {
   }
 }
 
+// web/modules/game.ts — concatenation unit of the web bundle (see scripts/build-web.mjs).
+// Modules share one scope in bundle order; this file is not loaded directly
+// (ES modules would fail under file:// CORS), bundle.js is the artifact.
+// cell input, AI turns, submit/adopt game state.
 function onCell(x        , y        )       {
   if (pendingSubmit) { pendingFocus = false; message = '上一步還在同步中，稍候。'; render(); return; }
+  if (myTurn() && state.phase === 'skill' && !spectating) {
+    // Board skill/card targets mirror the panel: first click previews the
+    // zero-guess outcome on the board, second click confirms the cast.
+    const hit = pvSkillCellHit(x, y);
+    if (hit.skill) {
+      if (!previewSkill || previewSkill.label !== hit.skill.label) {
+        previewSkill = hit.skill; previewCard = null;
+        commandPieceId = hit.skill.pieceId; commandCollapsed = false; commandRenderKey = '';
+        message = '技能預覽：' + displayLabel(hit.skill.label) + '。再點一次該格確認施放。';
+        render();
+      } else {
+        castWithCharge('skill', hit.skill.pieceId, {
+          kind: 'skill', pieceId: hit.skill.pieceId,
+          targetPieceId: hit.skill.targetPieceId || undefined,
+          targetX: hit.skill.targetX ?? undefined, targetY: hit.skill.targetY ?? undefined,
+        }, displayLabel(hit.skill.label));
+      }
+      return;
+    }
+    if (hit.card) {
+      if (!previewCard || previewCard.label !== hit.card.label) {
+        previewCard = hit.card; previewSkill = null; commandRenderKey = '';
+        message = '判令卡預覽：' + displayLabel(hit.card.label) + '。再點一次該格確認打出。';
+        render();
+      } else {
+        say('card');
+        castWithCharge('card', commandPieceId, {
+          kind: 'card', cardId: hit.card.cardId,
+          targetPieceId: hit.card.targetPieceId || undefined,
+          targetX: hit.card.targetX ?? undefined, targetY: hit.card.targetY ?? undefined,
+        }, displayLabel(hit.card.label));
+      }
+      return;
+    }
+    pendingFocus = false;
+    return;
+  }
   if (!myTurn() || state.phase !== 'move') { pendingFocus = false; return; }
   const piece = pieceAt(state, x, y);
   if (selected) {
     const options = legalMoves(state).filter((m) => m.pieceId === selected && m.toX === x && m.toY === y);
     if (options.length) {
+      // Touch has no hover: first tap arms the zero-guess preview,
+      // second tap on the same square (or the confirm button) executes.
+      if (pvIsTouchClick() && !(pendingMoveCell && pendingMoveCell.x === x && pendingMoveCell.y === y)) {
+        armPendingMove(x, y);
+        return;
+      }
+      pendingMoveCell = null;
       const doMove = (move      )       => {
         message = describeMove(move) + '。可由任一友軍放一次技能。';
         fxPieceId = move.pieceId; fxState = move.captureId ? 'attack' : 'move';
@@ -2830,7 +5607,7 @@ function onCell(x        , y        )       {
           : Math.abs(move.toX - (getPiece(state, move.pieceId)?.x ?? move.toX)) === 2 && getPiece(state, move.pieceId)?.type === 'king' ? 'castle'
           : move.captureId && getPiece(state, move.captureId)?.type === 'king' ? 'corehit'
           : move.captureId ? 'capture' : 'move', mySide);
-        playSound(move.captureId ? 'capture' : 'move');
+        // 滑行/刃擊/落子/吃子音效由 sequencer cue 對齊演出觸發。
         selected = null;
         commandPieceId = move.pieceId; commandCollapsed = false; previewSkill = null; previewCard = null; commandRenderKey = '';
         const choicesEl = el('choices');
@@ -2863,7 +5640,14 @@ function onCell(x        , y        )       {
             ? PIECE_NAMES[mySide][move.promoteTo] + '｜' + SKILL_DEFS[mySide][move.promoteTo].name
             : move.extraToX === null ? '不連跳' : '連跳至 ' + 'abcdefgh'[move.extraToX] + (8 - (move.extraToY          ));
           btn.appendChild(text);
-          btn.setAttribute('aria-label', text.textContent);
+          const pvSum = pvMoveSummary([move]);
+          if (pvSum) {
+            const sum = document.createElement('span');
+            sum.className = 'pv-inline';
+            sum.textContent = '預覽：' + pvSum;
+            btn.appendChild(sum);
+          }
+          btn.setAttribute('aria-label', btn.textContent);
           btn.addEventListener('click', () => doMove(move));
           choicesEl.appendChild(btn);
         }
@@ -2879,6 +5663,7 @@ function onCell(x        , y        )       {
     }
   }
   if (piece && piece.side === mySide && !isTrapped(state, piece)) {
+    clearHoverPreview();
     selected = piece.id;
     commandPieceId = piece.id; commandCollapsed = false; previewSkill = null; previewCard = null; commandRenderKey = '';
     message = PIECE_NAMES[mySide][piece.type] + '｜' + TRAIT_NAMES[piece.trait] + '。點亮起的格子移動。';
@@ -2928,12 +5713,9 @@ function maybeAi()       {
         : trapped ? 'trapped'
         : result.move.captureId && getPiece(state, result.move.captureId)?.type === 'king' ? 'corehit'
         : result.move.captureId ? 'capture' : 'move', 'seaborn');
-      playSound(trapped ? 'trapped' : result.move.captureId ? 'capture' : 'move');
+      void trapped; // 受困/吃子/技能/潮汐音效由 sequencer cue 觸發
     }
-    if (result.skill) window.setTimeout(() => playSound('skill'), 190);
-    if (prevTide && (!state.pendingTide || state.pendingTide.x !== prevTide.x || state.pendingTide.y !== prevTide.y)) {
-      window.setTimeout(() => playSound('tide'), 340);
-    }
+    void prevTide;
     detectShieldBreak();
     if (state.phase === 'over') {
       gameFinished = true;
@@ -2943,6 +5725,8 @@ function maybeAi()       {
       onGameOver();
     }
     if (state.ireneDefeated) say('ireneDown');
+    // AI 回合事件流進同一演出管線（箭頭/橫幅/節奏停頓讓玩家看懂）。
+    seqEnqueue(scheduledState, state.log.slice(scheduledState.log.length), 'ai');
     render();
   }, 250);
 }
@@ -2950,10 +5734,12 @@ function maybeAi()       {
 /** One entry point for every step: offline applies locally, cloud/online ask the server. */
 function submit(event           )       {
   if (pendingSubmit && mode !== 'offline') { message = '上一步還在同步中，稍候。'; render(); return; }
+  clearHoverPreview();
   selected = null;
   previewSkill = null; previewCard = null; commandRenderKey = '';
   if (event.kind === 'endTurn' || event.kind === 'skill' || event.kind === 'card') commandPieceId = null;
   if (mode === 'offline') {
+    const prevState = state;
     const prevTide = state.pendingTide;
     let fxPos                                  = null;
     if (event.kind === 'skill' || event.kind === 'card') {
@@ -2975,7 +5761,6 @@ function submit(event           )       {
         setFx(event.toX, event.toY, 'trapped', getPiece(state, event.pieceId)?.side || state.turn);
         fxPieceId = event.pieceId; fxState = 'trapped';
         message += '踏入敵對地板，受困一回合（獲得 1 資源）。';
-        playSound('trapped');
         say('trapped');
       }
     } else if (event.kind === 'skill' || event.kind === 'card') {
@@ -2988,13 +5773,13 @@ function submit(event           )       {
         bumpCounter('skills');
         say('skill');
       } else { bumpCounter('cards'); }
-      playSound(event.kind);
+      // 技能/判令卡音效由 sequencer cue（起手＋命中）觸發。
     } else {
       playSound('end');
     }
     if (prevTide && (!state.pendingTide || state.pendingTide.x !== prevTide.x || state.pendingTide.y !== prevTide.y)) {
       if (event.kind === 'endTurn') setFx(prevTide.x, prevTide.y, 'tide', 'seaborn');
-      window.setTimeout(() => playSound('tide'), 300);
+      // 潮汐浪聲由 sequencer impact cue 觸發。
     }
     if (tutorialStep >= 0) {
       const checks = ['move', 'skill', 'endTurn', 'win'];
@@ -3012,12 +5797,13 @@ function submit(event           )       {
       onGameOver();
     }
     if (state.ireneDefeated) say('ireneDown');
+    seqEnqueue(prevState, [event], 'local');
     render();
     maybeAi();
     return;
   }
-  if (event.kind === 'skill' || event.kind === 'card') playSound(event.kind);
-  else if (event.kind === 'endTurn') playSound('end');
+  // 雲端/連線：技能/判令卡音效等 adopt 後由 sequencer cue 對齊演出，不樂觀預播。
+  if (event.kind === 'endTurn') playSound('end');
   setPending(true);
   if (mode === 'online' && socket && socket.readyState === WebSocket.OPEN) {
     socket.send(JSON.stringify({ type: 'event', gameId, seq, event }));
@@ -3036,9 +5822,12 @@ function adoptGame(game
                                                       
                                               
                                                                         
- )       {
+                                                                   
+ , opts                       = {})       {
   // Stale-response guard: an older seq for the same game never overwrites newer state.
   if (game.id === gameId && typeof game.seq === 'number' && game.seq < seq) return;
+  const prevState = state;
+  const prevGameId = gameId;
   const wasOver = isOver();
   setPending(false);
   gameId = game.id;
@@ -3052,8 +5841,22 @@ function adoptGame(game
   winnerSide = game.winnerSide ?? state.winner ?? null;
   endReasonText = game.endReason ?? state.endReason ?? null;
   gameFinished = game.status === 'finished' || state.phase === 'over';
-  if (game.contentId && game.contentId.startsWith('campaign:')) currentStageId = game.contentId.slice(9);
+  if (game.rewards) lastGameRewards = game.rewards;
+  if (game.contentId) {
+    currentStageId = game.contentId.startsWith('campaign:') ? game.contentId.slice(9) : null;
+    lastGameSpec = {
+      kind: 'content', difficulty: game.state.difficulty,
+      cards: game.state.cardsEnabled, stageId: currentStageId, content: game.contentId,
+    };
+  } else if (mode === 'cloud') {
+    currentStageId = null;
+    lastGameSpec = {
+      kind: 'cloud', difficulty: game.state.difficulty,
+      cards: game.state.cardsEnabled, stageId: null, content: null,
+    };
+  }
   selected = null;
+  clearHoverPreview();
   detectShieldBreak();
   if (gameFinished) {
     message = '對局結束（' + (endReasonText || '') + '）：' +
@@ -3064,6 +5867,8 @@ function adoptGame(game
       onGameOver();
     }
   }
+  // 連線對手步/觀戰共用演出管線；silent（重連/載入/加入）不重播歷史。
+  seqFromAdopt(prevState, prevGameId, state, game.id, !!opts.silent);
   render();
 }
 function setPending(on         )       {
@@ -3077,9 +5882,13 @@ function setPending(on         )       {
 
 function refreshGame()       {
   if (!gameId) { render(); return; }
-  api('GET', '/api/games/' + gameId).then((data) => adoptGame(data.game)).catch(() => render());
+  api('GET', '/api/games/' + gameId).then((data) => adoptGame(data.game, { silent: true })).catch(() => render());
 }
 
+// web/modules/backend.ts — concatenation unit of the web bundle (see scripts/build-web.mjs).
+// Modules share one scope in bundle order; this file is not loaded directly
+// (ES modules would fail under file:// CORS), bundle.js is the artifact.
+// HTTP/WS backend integration + online buttons wiring.
 // ---- backend integration (only when served over http/https) ----
 async function api(method        , path        , body          )               {
   const res = await fetch(path, {
@@ -3096,6 +5905,7 @@ function enterMode(next      , opts                         = {})       {
   // Every mode switch resets transient per-game UI state so nothing leaks
   // across modes (spectating flag, selection, replay, draw offer, pending lock).
   aiGeneration++;
+  seqCancelAll(); // 模式切換不留舊演出
   spectating = !!opts.spectate;
   selected = null;
   replayData = null;
@@ -3109,6 +5919,7 @@ function enterMode(next      , opts                         = {})       {
   const exitBtn = el('replay-exit')                            ;
   if (exitBtn) exitBtn.hidden = true;
   mode = next;
+  captureGrowthSnapshot();
   if (next !== 'online') {
     cancelReconnect();
     matchmakingState = 'idle';
@@ -3165,7 +5976,7 @@ function connectSocket(joinType                              = spectating ? 'joi
     if (msg.type === 'room') {
       adoptRoom(msg.room);
       if (Array.isArray(msg.chat)) for (const entry of msg.chat) appendChat(entry);
-      if (msg.game) adoptGame(msg.game);
+      if (msg.game) adoptGame(msg.game, { silent: true }); // 加入/重連快照不重播歷史演出
       else {
         message = '房間 ' + msg.room.code + (msg.room.hasGuest ? '：對手已加入，雙方按「準備」開局。' : '：等待對手加入，把房間碼給對方。');
         render();
@@ -3230,12 +6041,16 @@ async function startContent(content        , label        )                {
     const data = await api('POST', '/api/games', { content });
     enterMode('cloud');
     currentStageId = content.startsWith('campaign:') ? content.slice(9) : null;
+    lastGameSpec = {
+      kind: 'content', difficulty: data.game.state.difficulty,
+      cards: !!data.game.state.cardsEnabled, stageId: currentStageId, content,
+    };
     showView('game');
     bumpCounter('plays');
     tutorialStep = content.startsWith('tutorial') ? 0 : -1;
     message = label + (tutorialStep === 0 ? '。' + TUTORIAL_TEXT[0] : '。進度會存雲端。');
     say('start');
-    adoptGame(data.game);
+    adoptGame(data.game, { silent: true });
   } catch (err) { message = '開始失敗：' + (err         ).message; render(); }
 }
 
@@ -3337,10 +6152,17 @@ async function initOnline()                {
 function wireOnlineButtons()       {
   el('cloud-new')?.addEventListener('click', async () => {
     try {
-      const data = await api('POST', '/api/games', { difficulty: difficultyEl.value });
+      const cardsOn = !!(el('cards-toggle')                           )?.checked;
+      const data = await api('POST', '/api/games', { difficulty: difficultyEl.value, cards: cardsOn });
       enterMode('cloud');
+      currentStageId = null;
+      lastGameSpec = {
+        kind: 'cloud', difficulty: difficultyEl.value              ,
+        cards: cardsOn, stageId: null, content: null,
+      };
+      bumpCounter('plays');
       message = '雲端新局已建立，每一步自動存檔。';
-      adoptGame(data.game);
+      adoptGame(data.game, { silent: true });
     } catch (err) { message = '建立失敗：' + (err         ).message; render(); }
   });
   el('cloud-continue')?.addEventListener('click', async () => {
@@ -3351,7 +6173,7 @@ function wireOnlineButtons()       {
       const data = await api('GET', '/api/games/' + save.id);
       enterMode('cloud');
       message = '已接續雲端存檔。';
-      adoptGame(data.game);
+      adoptGame(data.game, { silent: true });
     } catch (err) { message = '讀取失敗：' + (err         ).message; render(); }
   });
   el('room-create')?.addEventListener('click', async () => {
@@ -3383,7 +6205,7 @@ function wireOnlineButtons()       {
     try {
       const data = await api('POST', '/api/rooms/' + roomCode + '/ready', {});
       adoptRoom(data.room);
-      if (data.game) { message = '雙方已準備，開局。'; adoptGame(data.game); }
+      if (data.game) { message = '雙方已準備，開局。'; adoptGame(data.game, { silent: true }); }
       else { message = '已準備，等待對手準備。'; render(); }
     } catch (err) { message = '準備失敗：' + (err         ).message; render(); }
   });
@@ -3399,7 +6221,7 @@ function wireOnlineButtons()       {
     try {
       const data = await api('POST', '/api/rooms/' + roomCode + '/draw-accept', {});
       adoptRoom(data.room);
-      adoptGame(data.game);
+      adoptGame(data.game, { silent: true });
     } catch (err) { message = '接受求和失敗：' + (err         ).message; render(); }
   });
   el('resign')?.addEventListener('click', async () => {
@@ -3420,7 +6242,7 @@ function wireOnlineButtons()       {
     if (btn) { btn.textContent = '投降'; btn.classList.remove('danger-armed'); }
     try {
       const data = await api('POST', '/api/games/' + gameId + '/resign', {});
-      adoptGame(data.game);
+      adoptGame(data.game, { silent: true });
     } catch (err) { message = '投降失敗：' + (err         ).message; render(); }
   });
   el('bind-google')?.addEventListener('click', async () => {
@@ -3439,7 +6261,7 @@ function wireOnlineButtons()       {
         adoptRoom(data.room);
         message = '配對成功，房間 ' + roomCode + '，雙方名牌已入座。';
         connectSocket();
-        adoptGame(data.game);
+        adoptGame(data.game, { silent: true });
       } else {
         message = '配對中……依 Elo 尋找對手，成功會自動進入房間。';
         const poll = window.setInterval(async () => {
@@ -3450,7 +6272,7 @@ function wireOnlineButtons()       {
             adoptRoom(st.room);
             message = '配對成功，雙方名牌已入座。';
             connectSocket();
-            adoptGame(st.game);
+            adoptGame(st.game, { silent: true });
           }
         }, 3000);
         window.setTimeout(() => {
@@ -3472,13 +6294,13 @@ function wireOnlineButtons()       {
   el('matchmake-ai')?.addEventListener('click', async () => {
     try {
       const data = await api('POST', '/api/matchmaking', { fillAi: true });
-      if (data.aiFill) { enterMode('cloud'); message = 'AI 補位對局（困難）。'; adoptGame(data.game); }
+      if (data.aiFill) { enterMode('cloud'); message = 'AI 補位對局（困難）。'; adoptGame(data.game, { silent: true }); }
       else if (data.matched) {
         enterMode('online');
         adoptRoom(data.room);
         message = '配對成功，雙方名牌已入座。';
         connectSocket();
-        adoptGame(data.game);
+        adoptGame(data.game, { silent: true });
       }
     } catch (err) { message = '配對失敗：' + (err         ).message; render(); }
   });
@@ -3494,7 +6316,7 @@ function wireOnlineButtons()       {
       if (Array.isArray(data.chat)) for (const entry of data.chat) appendChat(entry);
       message = '觀戰中（唯讀）：雙方名牌與步時在戰況面板。';
       connectSocket('joinSpectate');
-      if (data.game) adoptGame(data.game); else render();
+      if (data.game) adoptGame(data.game, { silent: true }); else render();
     } catch (err) { message = '觀戰失敗：' + (err         ).message; render(); }
   });
   el('room-copy')?.addEventListener('click', async () => {
@@ -3574,6 +6396,7 @@ function wireOnlineButtons()       {
       const finished = list.games.find((g     ) => g.status === 'finished') || list.games[0];
       if (!finished) { message = '沒有可回放的棋局。'; render(); return; }
       const data = await api('GET', '/api/games/' + finished.id + '/replay');
+      seqCancelAll(); // 回放載入不重播歷史，逐步前進才演出
       replayData = { difficulty: data.difficulty, options: data.options, events: data.events, index: data.events.length };
       state = data.finalState;
       spectating = true;
@@ -3586,9 +6409,14 @@ function wireOnlineButtons()       {
   });
   const replayStep = (delta        )       => {
     if (!replayData) return;
+    const prevState = state;
+    const prevIndex = replayData.index;
     replayData.index = Math.max(0, Math.min(replayData.events.length, replayData.index + delta));
     state = replay(replayData.difficulty, replayData.events.slice(0, replayData.index), replayData.options         );
     message = '回放第 ' + replayData.index + '/' + replayData.events.length + ' 步。';
+    // 回放前進走同一事件流管線；倒退只取消演出不倒放。
+    if (replayData.index > prevIndex) seqEnqueue(prevState, [replayData.events[replayData.index - 1]], 'replay');
+    else if (replayData.index < prevIndex) seqCancelAll();
     render();
   };
   el('replay-prev')?.addEventListener('click', () => replayStep(-1));
@@ -3611,7 +6439,7 @@ el('flip')?.addEventListener('click', () => { flipped = !flipped; render(); });
 el('undo')?.addEventListener('click', async () => {
   if (mode === 'offline') {
     const prev = history.pop();
-    if (prev) { aiGeneration++; state = prev; gameFinished = false; winnerSide = null; endReasonText = null; gameOverKey = ''; lastFx = null; lastTo = null; selected = null; message = '已悔棋。'; render(); }
+    if (prev) { aiGeneration++; seqCancelAll(); state = prev; gameFinished = false; winnerSide = null; endReasonText = null; gameOverKey = ''; lastFx = null; lastTo = null; selected = null; message = '已悔棋。'; render(); }
     else { message = '沒有可悔的棋。'; render(); }
     return;
   }
@@ -3619,7 +6447,7 @@ el('undo')?.addEventListener('click', async () => {
     try {
       const data = await api('POST', '/api/games/' + gameId + '/undo', {});
       message = '已悔棋。';
-      adoptGame(data.game);
+      adoptGame(data.game, { silent: true });
     } catch (err) { message = '悔棋失敗：' + (err         ).message; render(); }
   }
 });
@@ -3639,7 +6467,7 @@ if (soundEl) {
   soundEl.addEventListener('change', () => {
     soundOn = soundEl.checked;
     try { window.localStorage?.setItem('chessforark-sound', soundOn ? '1' : '0'); } catch { /* private mode */ }
-    if (soundOn) playSound('select');
+    if (soundOn) { probeAllSfx(); playSound('select'); }
   });
 }
 document.getElementById('restart')?.addEventListener('click', () => {
@@ -3658,7 +6486,10 @@ difficultyEl.addEventListener('change', () => {
   render();
 });
 
-
+// web/modules/shell.ts — concatenation unit of the web bundle (see scripts/build-web.mjs).
+// Modules share one scope in bundle order; this file is not loaded directly
+// (ES modules would fail under file:// CORS), bundle.js is the artifact.
+// shell meta/settings persistence, view switching.
 // ================= Shell: views, files, chapter, daily, shop, voice, ambience =================
 // Defensive meta layer: /api/meta/* is being built on another track. Every call
 // may 404; the shell then shows local records and says so. Never crash, never
@@ -3695,7 +6526,7 @@ function defaultMeta()            {
     resources: { lampOil: 120, verdictTicket: 3, tideShard: 0 },
     stars: {}, unlockedFiles: ['tribunal-pawn', 'tribunal-knight', 'tribunal-bishop', 'tribunal-rook', 'tribunal-queen', 'tribunal-king'],
     taskClaimed: {}, signinLast: '', signinStreak: 0, signinClaimedDay: 0,
-    achievementsClaimed: [], themesOwned: ['terminal'], cosmeticsOwned: [],
+    achievementsClaimed: [], themesOwned: ['terminal'], cosmeticsOwned: ['lines-default'],
     counterDate: todayKey(), counters: { plays: 0, wins: 0, skills: 0, captures: 0, cards: 0 },
     totalWins: 0, totalPlays: 0, flags: {},
   };
@@ -3740,7 +6571,24 @@ async function metaApi(method        , path        , body          )            
     return data;
   } catch { return null; }
 }
-async function loadMetaRemote()                {
+function captureGrowthSnapshot()       {
+  growthSnapshot = {
+    resources: { lampOil: localMeta.resources.lampOil, tideShard: localMeta.resources.tideShard },
+    counters: { ...localMeta.counters },
+    stars: { ...localMeta.stars },
+    achievementsUnlocked: ACHIEVEMENTS
+      .filter((def) => {
+        const remote = remoteAchievements?.find((a) => a.id === def.id);
+        return remote ? !!remote.unlockedAt : achievementUnlocked(def.id);
+      })
+      .map((def) => def.id),
+    missionProgress: Object.fromEntries(
+      (remoteMissions || []).map((m) => [m.id, m.progress || 0])),
+  };
+  settlementFeedback = null;
+  lastGameRewards = null;
+}
+async function loadMetaRemote()                   {
   // Real backend (same snapshot): wallet/missions/checkin/shop/appearance/
   // campaign/codex/achievements. /api/meta/* kept as fallback assumption.
   const wallet = await metaApi('GET', '/api/wallet');
@@ -3759,9 +6607,14 @@ async function loadMetaRemote()                {
     for (const item of shop.items || []) {
       const localId = THEME_FROM_BACKEND[item.id];
       if (localId && item.owned && !localMeta.themesOwned.includes(localId)) localMeta.themesOwned.push(localId);
+      if (item.kind === 'linePack' && item.owned && !localMeta.cosmeticsOwned.includes(item.id)) {
+        localMeta.cosmeticsOwned.push(item.id);
+      }
     }
     const remoteTheme = shop.appearance?.theme && THEME_FROM_BACKEND[shop.appearance.theme];
     if (remoteTheme && localMeta.themesOwned.includes(remoteTheme)) settings.theme = remoteTheme;
+    const remotePack = shop.appearance?.linePack;
+    if (remotePack && localMeta.cosmeticsOwned.includes(remotePack)) settings.linePack = remotePack;
   }
   const campaign = await metaApi('GET', '/api/campaign');
   if (campaign?.campaign?.stages) {
@@ -3790,6 +6643,7 @@ async function loadMetaRemote()                {
   saveLocalMeta();
   applySettingsUI();
   renderShell();
+  return !!(wallet || missions);
 }
 let remoteAnnouncement                                           = null;
 let remoteMissions               = null;
@@ -3843,7 +6697,7 @@ function applyBodyClasses()       {
 }
 function applyTheme()       {
   if (typeof document !== 'undefined' && document.documentElement) {
-    document.documentElement.setAttribute('data-theme', settings.theme);
+    document.documentElement.setAttribute('data-theme', previewThemeId || settings.theme);
   }
 }
 function setChecked(id        , on         )       {
@@ -3866,6 +6720,7 @@ function applySettingsUI()       {
     const input = el(id)                           ;
     if (input) input.value = String(v);
   };
+  setRange('set-master-vol', settings.masterVol ?? 80);
   setRange('set-voice-vol', settings.voiceVol);
   setRange('set-sfx-vol', settings.sfxVol);
   setRange('set-music-vol', settings.musicVol);
@@ -3882,6 +6737,7 @@ function applySettingsUI()       {
 function showView(name        )       {
   const changed = currentView !== name;
   currentView = name;
+  updateBgmStage(); // 主畫面/對戰氛圍交叉淡化
   document.body.dataset.view = name;
   if (changed && typeof window.scrollTo === 'function') {
     try {
@@ -3906,6 +6762,10 @@ function showView(name        )       {
 }
 function startOfflineGame(next           , stageId                = null)       {
   enterMode('offline');
+  lastGameSpec = {
+    kind: 'offline', difficulty: next.difficulty, cards: next.cardsEnabled,
+    stageId, content: null,
+  };
   mySide = 'tribunal';
   gameId = null; roomCode = null;
   currentStageId = stageId;
@@ -3919,6 +6779,10 @@ function startOfflineGame(next           , stageId                = null)       
   showView('game');
 }
 
+// web/modules/figures.ts — concatenation unit of the web bundle (see scripts/build-web.mjs).
+// Modules share one scope in bundle order; this file is not loaded directly
+// (ES modules would fail under file:// CORS), bundle.js is the artifact.
+// chibi figure SVG, portrait art, parallax.
 // ---------- original chibi mini figures (avatar style language) ----------
 // Style: big head / small body, thick outline, soft cel shading. Tribunal =
 // black-white uniform + small lantern; Seaborn = teal shell + glow organs.
@@ -4367,101 +7231,618 @@ function syncArtVideos()       {
   });
 }
 
-// ---------- voice: original JP lines, mp3 -> speechSynthesis -> subtitle ----------
-                                                                                         
-const VOICE_LINES              = [
-  { id: 'login-01', file: 'login-01.mp3', trigger: 'login', ja: 'ドクター、提灯は点っています。海岸線を守りましょう。', zh: 'Doctor，提燈已點上。守住海岸線。' },
-  { id: 'login-02', file: 'login-02.mp3', trigger: 'login', ja: '潮が満ちてきます。判決の準備を。', zh: '海潮正在漲。準備判決。' },
-  { id: 'start-01', file: 'start-01.mp3', trigger: 'start', ja: '一歩目から、退きません。', zh: '從第一步起，不退。' },
-  { id: 'start-02', file: 'start-02.mp3', trigger: 'start', ja: '深海へ帰る道は、私が照らします。', zh: '退回深海的路，由我照亮。' },
-  { id: 'select-01', file: 'select-01.mp3', trigger: 'select', ja: 'はい、ここにいます。', zh: '是，我在這裡。' },
-  { id: 'select-02', file: 'select-02.mp3', trigger: 'select', ja: '指示を、ドクター。', zh: '請指示，Doctor。' },
-  { id: 'move-01', file: 'move-01.mp3', trigger: 'move', ja: '進みます。灯りは絶やしません。', zh: '前進。燈火不會熄。' },
-  { id: 'move-02', file: 'move-02.mp3', trigger: 'move', ja: '足元に気をつけて。海水が近い。', zh: '小心腳下，海水很近。' },
-  { id: 'skill-01', file: 'skill-01.mp3', trigger: 'skill', ja: '灯火の届く場所は、審判庭の領地です。', zh: '燈火所至，皆為審判庭的領地。' },
-  { id: 'skill-02', file: 'skill-02.mp3', trigger: 'skill', ja: '細剣と手炮、どちらも判決のため。', zh: '細劍與手炮，都是為了判決。' },
-  { id: 'trapped-01', file: 'trapped-01.mp3', trigger: 'trapped', ja: '海水に足を取られました……次で取り返します。', zh: '海水纏住了腳步……下一回合討回來。' },
-  { id: 'trapped-02', file: 'trapped-02.mp3', trigger: 'trapped', ja: '動けなくても、提灯は掲げ続けます。', zh: '即使動不了，也會繼續舉著提燈。' },
-  { id: 'capture-01', file: 'capture-01.mp3', trigger: 'capture', ja: '判決、執行。', zh: '判決，執行。' },
-  { id: 'capture-02', file: 'capture-02.mp3', trigger: 'capture', ja: '一格、押し戻しました。', zh: '又退回去一格。' },
-  { id: 'shield-01', file: 'shield-01.mp3', trigger: 'breakShield', ja: '護盾が砕けました。今です、ドクター。', zh: '護盾碎了。就是現在，Doctor。' },
-  { id: 'shield-02', file: 'shield-02.mp3', trigger: 'breakShield', ja: '核心が見えました。あと一押し。', zh: '看見核心了。再推一步。' },
-  { id: 'win-01', file: 'win-01.mp3', trigger: 'win', ja: '満潮は退きました。海岸線は守られました。', zh: '滿潮已退。海岸線，守住了。' },
-  { id: 'win-02', file: 'win-02.mp3', trigger: 'win', ja: '提灯は、消えていません。', zh: '提燈，沒有熄。' },
-  { id: 'lose-01', file: 'lose-01.mp3', trigger: 'lose', ja: '今回は潮に負けました。次は、もっと堅く。', zh: '這次輸給了海潮。下一次，我們會更堅定。' },
-  { id: 'lose-02', file: 'lose-02.mp3', trigger: 'lose', ja: '退くのは今日だけです。必ず戻ります。', zh: '退卻只有今天。一定會回來。' },
-  { id: 'idle-01', file: 'idle-01.mp3', trigger: 'idle', ja: 'ドクター、潮の音が聞こえますか。', zh: 'Doctor，聽得見潮聲嗎？' },
-  { id: 'idle-02', file: 'idle-02.mp3', trigger: 'idle', ja: '古いレコードの音を、思い出していました。', zh: '想起了舊唱片的聲音。' },
-  { id: 'card-01', file: 'card-01.mp3', trigger: 'card', ja: '判令は下りました。', zh: '判令已下。' },
-  { id: 'tide-01', file: 'tide-01.mp3', trigger: 'tide', ja: '満潮決戦が近づいています。護盾は消えます。', zh: '滿潮決戰將至，護盾將消散。' },
-  { id: 'down-01', file: 'down-01.mp3', trigger: 'ireneDown', ja: 'まだ立てます……提灯を託します、前へ。', zh: '我還站得起來……提燈交給你們，繼續前進。' },
-  { id: 'threat-01', file: 'threat-01.mp3', trigger: 'threat', ja: '警告です、ドクター。核心が狙われています。', zh: '警告，Doctor。核心正在被盯上。' },
-];
-function voiceLineFor(trigger        )                   {
-  const pool = VOICE_LINES.filter((v) => v.trigger === trigger);
-  if (!pool.length) return null;
-  return pool[(state.turnIndex + state.round) % pool.length];
+// web/modules/preview.ts — concatenation unit of the web bundle (see scripts/build-web.mjs).
+// Modules share one scope in bundle order; this file is not loaded directly
+// (ES modules would fail under file:// CORS), bundle.js is the artifact.
+// 階段 D 零猜測戰術預覽 DOM 層：懸停/聚焦/觸控點選落點與技能目標時，
+// 以 src/preview.ts 的純函數試算（不改真狀態）即時畫出幽靈棋子+箭頭、
+// 受困/免疫浮標、反吃威脅標記與預覽面板。懸停只裝飾既有棋格、不重建
+// 棋盤，並以快取+節流控制成本；觸控裝置改為點選預覽→確認才執行。
+let hoverPreview                         = null;
+let hoverPreviewKey = '';
+let pendingMoveCell                                  = null;
+let pvTouchAt = 0;
+let pvLastComputeAt = 0;
+let pvHoverTimer          = null;
+const pvCache = new Map                                ();
+let pvCacheStateKey = '';
+
+function pvStateKey()         {
+  return [state.turnIndex, state.round, state.phase, state.turn, state.log.length,
+    state.resources.tribunal, state.resources.seaborn, selected || '', mySide, mode].join('|');
 }
-function renderSubtitle()       {
-  const sub = el('subtitle');
-  if (!sub) return;
-  const show = settings.subtitle && subtitleText.length > 0;
-  sub.className = show ? 'show' : '';
-  sub.textContent = show ? '艾麗妮：「' + subtitleText + '」' : '';
+function pvCached(key        , build                              )                         {
+  const sk = pvStateKey();
+  if (sk !== pvCacheStateKey) { pvCache.clear(); pvCacheStateKey = sk; }
+  if (!pvCache.has(key)) pvCache.set(key, build());
+  return pvCache.get(key) || null;
 }
-function speakFallback(line           )       {
-  try {
-    const synth = (window       ).speechSynthesis;
-    if (!synth || typeof (window       ).SpeechSynthesisUtterance !== 'function') return;
-    const utter = new (window       ).SpeechSynthesisUtterance(line.ja);
-    utter.lang = 'ja-JP';
-    utter.rate = 0.95;
-    utter.volume = Math.max(0, Math.min(1, settings.voiceVol / 100));
-    const voices = typeof synth.getVoices === 'function' ? synth.getVoices() : [];
-    const ja = voices.find((v     ) => String(v.lang || '').toLowerCase().startsWith('ja'));
-    if (ja) utter.voice = ja;
-    synth.speak(utter);
-  } catch { /* subtitle already shown */ }
+/** Skill/card panel integration: one-line preview summary per action. */
+function pvSkillSummary(action             )         {
+  const pv = pvCached('skill|' + action.pieceId + '|' + action.label,
+    () => buildSkillPreview(state, action));
+  return pv ? pv.summary : '';
 }
-function playVoice(trigger        , force = false)       {
-  const line = voiceLineFor(trigger);
-  if (!line) return;
-  const now = Date.now();
-  if (!force) {
-    if (!settings.voice) { subtitleText = settings.lines ? line.zh : subtitleText; renderSubtitle(); return; }
-    if (now - lastVoiceAt < 2600) return; // global anti-spam cooldown
-    if ((voiceCooldownUntil[trigger] || 0) > now) return;
+function pvCardSummary(action            )         {
+  const pv = pvCached('card|' + action.cardId + '|' + action.label,
+    () => buildCardPreview(state, action));
+  return pv ? pv.summary : '';
+}
+function pvMoveSummary(moves        )         {
+  if (!moves.length) return '';
+  const pv = pvCached('move|' + moves[0].pieceId + '|' + moves[0].toX + ',' + moves[0].toY
+    + '|' + moves.map((m) => String(m.promoteTo) + ':' + String(m.extraToX)).join(','),
+  () => buildMovePreview(state, moves));
+  return pv ? pv.summary : '';
+}
+
+/** The preview currently shown: board hover wins, then skill/card preview. */
+function activeTacticalPreview()                         {
+  // A hover trial is only valid for the exact state it was computed in;
+  // any state change (move/skill/adopt) invalidates it automatically.
+  if (hoverPreview && hoverPreviewKey.endsWith('|' + pvStateKey())) return hoverPreview;
+  if (previewSkill && myTurn() && state.phase === 'skill') {
+    return pvCached('skill|' + previewSkill.pieceId + '|' + previewSkill.label,
+      () => buildSkillPreview(state, previewSkill               ));
   }
-  lastVoiceAt = now;
-  voiceCooldownUntil[trigger] = now + (trigger === 'select' || trigger === 'move' ? 9000 : 5000);
-  subtitleText = line.zh;
-  renderSubtitle();
-  // Priority: web/voice/<file>.mp3 -> speechSynthesis (ja) -> subtitle only.
-  try {
-    if (typeof Audio === 'undefined') { speakFallback(line); return; }
-    const audio = new Audio('voice/' + line.file);
-    audio.volume = Math.max(0, Math.min(1, settings.voiceVol / 100));
-    let fellBack = false;
-    const fallback = ()       => { if (!fellBack) { fellBack = true; speakFallback(line); } };
-    audio.addEventListener('error', fallback);
-    const played = audio.play();
-    if (played && typeof played.catch === 'function') played.catch(fallback);
-  } catch { speakFallback(line); }
+  if (previewCard && myTurn() && state.phase === 'skill') {
+    return pvCached('card|' + previewCard.cardId + '|' + previewCard.label,
+      () => buildCardPreview(state, previewCard              ));
+  }
+  return null;
 }
-function detectShieldBreak()       {
-  for (const p of state.pieces) {
-    if (p.type !== 'king') continue;
-    const before = shieldPrev[p.side];
-    if (before === true && p.alive && !p.shield) {
-      playVoice('breakShield');
-      playSound('skill');
-      setFx(p.x, p.y, 'shieldbreak', p.side === 'tribunal' ? 'seaborn' : 'tribunal');
-      screenFx('shieldbreak');
+
+function clearHoverPreview()       {
+  hoverPreview = null;
+  hoverPreviewKey = '';
+  pendingMoveCell = null;
+  if (pvHoverTimer) { clearTimeout(pvHoverTimer         ); pvHoverTimer = null; }
+}
+
+/**
+ * Hover/focus a board cell: if it is a legal destination for the selected
+ * piece, trial-preview it. Throttled (30ms trailing) and cached per state,
+ * so sweeping across cells never runs the engine trial per mousemove.
+ */
+/** Skill/card action whose target square is (x,y), preferring the command piece. */
+function pvSkillCellHit(x        , y        )                                                         {
+  const cellOf = (targetPieceId               , tx               , ty               )          => {
+    if (tx !== null && ty !== null) return tx === x && ty === y;
+    const tp = targetPieceId ? getPiece(state, targetPieceId) : null;
+    return !!tp && tp.x === x && tp.y === y;
+  };
+  const skills = legalSkills(state).filter((a) => cellOf(a.targetPieceId, a.targetX, a.targetY));
+  const skill = skills.find((a) => a.pieceId === commandPieceId) || skills[0] || null;
+  if (skill) return { skill, card: null };
+  const card = legalCards(state).find((a) => cellOf(a.targetPieceId, a.targetX, a.targetY)) || null;
+  return { skill: null, card };
+}
+function hoverCellPreview(x        , y        )       {
+  if (spectating || pendingSubmit || !myTurn()) return;
+  if (state.phase === 'skill') {
+    // Hovering a skill/card target square on the board previews that action.
+    const hit = pvSkillCellHit(x, y);
+    const active = typeof document !== 'undefined' ? document.activeElement                       : null;
+    const keyboardDriven = !!(active && active.dataset && active.dataset.x !== undefined);
+    if (keyboardDriven) { focusPos = { x, y }; pendingFocus = true; }
+    if (hit.skill && (!previewSkill || previewSkill.label !== hit.skill.label)) {
+      previewSkill = hit.skill; previewCard = null;
+      commandPieceId = hit.skill.pieceId; commandCollapsed = false; commandRenderKey = '';
+      render();
+    } else if (hit.card && (!previewCard || previewCard.label !== hit.card.label)) {
+      previewCard = hit.card; previewSkill = null; commandRenderKey = '';
+      render();
     }
-    shieldPrev[p.side] = p.shield;
+    return;
+  }
+  if (!selected || state.phase !== 'move') return;
+  const key = selected + '>' + x + ',' + y + '|' + pvStateKey();
+  if (key === hoverPreviewKey) return;
+  const moves = legalMoves(state).filter((m) => m.pieceId === selected && m.toX === x && m.toY === y);
+  if (!moves.length) { if (hoverPreview && !pendingMoveCell) { clearHoverPreview(); refreshPreviewUi(); } return; }
+  const compute = ()       => {
+    pvLastComputeAt = Date.now();
+    hoverPreviewKey = key;
+    hoverPreview = pvCached('move|' + selected + '|' + x + ',' + y,
+      () => buildMovePreview(state, moves));
+    refreshPreviewUi();
+  };
+  const wait = 30 - (Date.now() - pvLastComputeAt);
+  if (wait > 0 && typeof window.setTimeout === 'function') {
+    if (pvHoverTimer) clearTimeout(pvHoverTimer         );
+    pvHoverTimer = window.setTimeout(compute, wait);
+  } else compute();
+}
+function leaveCellPreview(x        , y        )       {
+  if (pendingMoveCell) return; // touch preview stays until confirm/cancel
+  if (hoverPreview && hoverPreview.focusCell
+    && hoverPreview.focusCell.x === x && hoverPreview.focusCell.y === y) {
+    clearHoverPreview();
+    refreshPreviewUi();
+  }
+}
+/** Touch tap on a destination: preview first, confirm executes (mobile zero-guess). */
+function pvIsTouchClick()          { return Date.now() - pvTouchAt < 700; }
+function armPendingMove(x        , y        )       {
+  pendingMoveCell = { x, y };
+  hoverPreviewKey = '';
+  hoverPreview = null;
+  hoverCellPreview(x, y);
+  pendingMoveCell = { x, y }; // hoverCellPreview may clear on illegal; re-arm
+  message = '移動預覽：確認落點後果後，再點一次該格或按「確認移動」。';
+  render();
+}
+function confirmPendingMove()       {
+  if (!pendingMoveCell) return;
+  const { x, y } = pendingMoveCell;
+  pendingMoveCell = null;
+  pvTouchAt = 0;
+  focusPos = { x, y };
+  pendingFocus = true;
+  onCell(x, y);
+}
+function cancelPendingMove()       {
+  clearHoverPreview();
+  message = '已取消移動預覽，仍可改選其他落點。';
+  render();
+}
+
+/** Re-decorate board + panel without rebuilding the board (hover path). */
+function refreshPreviewUi()       {
+  applyPreviewOverlay(activeTacticalPreview());
+  renderPreviewPanel(activeTacticalPreview());
+}
+
+function pvBadge(cell             , cls        , text        , title        )       {
+  const b = document.createElement('span');
+  b.className = 'pv-badge ' + cls;
+  b.setAttribute('aria-hidden', 'true');
+  b.textContent = text;
+  if (title) b.title = title;
+  cell.appendChild(b);
+}
+
+/**
+ * Paint a preview onto the existing cells: range, ghost pieces with
+ * direction arrows, trap/negation/rescue floaters, terrain-change marks
+ * and recapture-threat markers with their attacker source in the title
+ * and aria-label. Idempotent: previous pv-* decoration is removed first.
+ */
+function applyPreviewOverlay(pv                        )       {
+  for (const row of cellEls) {
+    for (const cell of row) {
+      if (!cell) continue;
+      cell.classList.remove('pv-range', 'pv-focus', 'pv-threat-cell', 'pv-origin', 'pv-terrain-cell');
+      const stale = Array.from(cell.children).filter((c) => (c.className || '').split(/\s+/)
+        .some((k) => k.startsWith('pv-')));
+      for (const node of stale) node.remove();
+      if (cell.dataset.pvAria) {
+        cell.setAttribute('aria-label', cell.dataset.pvAria);
+        delete cell.dataset.pvAria;
+      }
+    }
+  }
+  if (!pv) return;
+  const cellAt = (x        , y        )                     =>
+    (cellEls[y] && cellEls[y][x]) || null;
+  const annotate = (cell             , text        )       => {
+    if (!cell.dataset.pvAria) cell.dataset.pvAria = cell.getAttribute('aria-label') || '';
+    cell.setAttribute('aria-label', (cell.dataset.pvAria || '') + '。預覽：' + text);
+  };
+  for (const c of pv.rangeCells) cellAt(c.x, c.y)?.classList.add('pv-range');
+  for (const c of pv.terrainChanges) {
+    const cell = cellAt(c.x, c.y);
+    if (!cell) continue;
+    cell.classList.add('pv-terrain-cell');
+    pvBadge(cell, 'pv-badge-terrain',
+      c.to === 'light' ? '燈' : c.to === 'sea' ? '海' : '石',
+      '領地變化：' + coordName(c.x, c.y));
+    annotate(cell, '領地將變為' + (c.to === 'light' ? '燈光' : c.to === 'sea' ? '海水' : '石板'));
+  }
+  for (const g of pv.ghosts) {
+    const origin = cellAt(g.fromX, g.fromY);
+    if (origin && (g.fromX !== g.toX || g.fromY !== g.toY)) origin.classList.add('pv-origin');
+    const cell = cellAt(g.toX, g.toY);
+    if (!cell) continue;
+    cell.classList.add('pv-focus');
+    const ghost = document.createElement('span');
+    ghost.className = 'pv-ghost ' + g.side + ' pv-ghost-' + g.kind;
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.dataset.pieceId = g.pieceId;
+    ghost.appendChild(buildFigure(g.side, g.type, g.trait));
+    const plate = document.createElement('span');
+    plate.className = 'pv-ghost-plate';
+    plate.textContent = SYMBOLS[g.side + '-' + g.type];
+    ghost.appendChild(plate);
+    cell.appendChild(ghost);
+    if (g.fromX !== g.toX || g.fromY !== g.toY) {
+      const arrow = document.createElement('span');
+      arrow.className = 'pv-arrow ' + g.side;
+      arrow.setAttribute('aria-hidden', 'true');
+      // Direction in displayed coordinates (flip-aware), CSS rotates the shaft.
+      const dx = (g.toX - g.fromX) * (flipped ? -1 : 1);
+      const dy = (g.toY - g.fromY) * (flipped ? -1 : 1);
+      const angle = Math.round(Math.atan2(dy, dx) * 180 / Math.PI);
+      if (arrow.style && typeof arrow.style.setProperty === 'function') {
+        arrow.style.setProperty('--pv-angle', angle + 'deg');
+      }
+      arrow.dataset.angle = String(angle);
+      cell.appendChild(arrow);
+    }
+    annotate(cell, g.label);
+  }
+  for (const t of pv.traps) {
+    const cell = cellAt(t.x, t.y);
+    if (!cell) continue;
+    if (t.outcome === 'trapped' || t.outcome === 'already') {
+      pvBadge(cell, 'pv-badge-trap', '困', t.name + ' 受困：' + t.reason);
+      annotate(cell, t.name + '將受困（' + t.reason + '）');
+    } else if (t.outcome === 'negated') {
+      pvBadge(cell, 'pv-badge-negated', '免', t.name + ' 免疫抵消：' + t.reason);
+      annotate(cell, t.name + '不受困，' + t.reason);
+    } else {
+      pvBadge(cell, 'pv-badge-rescue', '救', t.name + ' 解除受困');
+      annotate(cell, t.name + '解除受困');
+    }
+  }
+  for (const t of pv.threats) {
+    const cell = cellAt(t.x, t.y);
+    if (!cell) continue;
+    cell.classList.add('pv-threat-cell');
+    pvBadge(cell, 'pv-badge-threat', '!',
+      '反吃威脅：' + t.attackerName + ' ' + coordName(t.fromX, t.fromY)
+      + ' 下回合可' + (t.shieldBreak ? '破盾' : '吃掉') + t.victimName);
+    annotate(cell, '反吃威脅，' + t.attackerName + ' ' + coordName(t.fromX, t.fromY)
+      + ' 下回合可' + (t.shieldBreak ? '破盾' : '吃掉') + t.victimName);
+  }
+  if (pv.focusCell) cellAt(pv.focusCell.x, pv.focusCell.y)?.classList.add('pv-focus');
+}
+
+/** Preview strip above the board: title, consequence chips, assumptions. */
+function renderPreviewPanel(pv                        )       {
+  const host = el('tactical-preview');
+  if (!host) return;
+  host.innerHTML = '';
+  host.className = pv ? 'pv-panel active pv-' + pv.kind : 'pv-panel idle';
+  host.dataset.pvKind = pv ? pv.kind : 'idle';
+  const head = document.createElement('div');
+  head.className = 'pv-head';
+  const tag = document.createElement('span');
+  tag.className = 'pv-tag';
+  tag.textContent = 'TACTICAL PREVIEW // 戰術預覽';
+  head.appendChild(tag);
+  const title = document.createElement('span');
+  title.className = 'pv-title';
+  title.textContent = pv ? pv.title
+    : '懸停或點選落點／技能目標，先看後果再下令（受困・免疫・最終落點・反吃威脅）';
+  head.appendChild(title);
+  host.appendChild(head);
+  if (!pv) return;
+  const chips = document.createElement('div');
+  chips.className = 'pv-chips';
+  for (const chip of pv.chips) {
+    const c = document.createElement('span');
+    c.className = 'pv-chip ' + chip.cls;
+    c.textContent = chip.text;
+    chips.appendChild(c);
+  }
+  host.appendChild(chips);
+  if (pendingMoveCell && pv.kind === 'move') {
+    const ops = document.createElement('div');
+    ops.className = 'pv-ops';
+    const confirm = document.createElement('button');
+    confirm.setAttribute('type', 'button');
+    confirm.className = 'btn-primary pv-confirm';
+    confirm.textContent = '確認移動至 ' + coordName(pendingMoveCell.x, pendingMoveCell.y);
+    confirm.addEventListener('click', confirmPendingMove);
+    const cancel = document.createElement('button');
+    cancel.setAttribute('type', 'button');
+    cancel.className = 'pv-cancel';
+    cancel.textContent = '取消預覽';
+    cancel.addEventListener('click', cancelPendingMove);
+    ops.appendChild(confirm);
+    ops.appendChild(cancel);
+    host.appendChild(ops);
+  }
+  for (const line of pv.lines) {
+    const note = document.createElement('div');
+    note.className = 'pv-note';
+    note.textContent = line;
+    host.appendChild(note);
   }
 }
 
+// web/modules/tactical-hud.ts — concatenation unit of the web bundle (see scripts/build-web.mjs).
+// Modules share one scope in bundle order; this file is not loaded directly
+// (ES modules would fail under file:// CORS), bundle.js is the artifact.
+// 階段 D 商業戰棋 HUD：拆掉 statusEl 長字串，改為雙方資源槽、領地拉鋸條、
+// 回合/階段指示、滿潮倒數、核心護盾狀態與關鍵字規則氣泡。statusEl 只留
+// 簡短 aria-live 播報（見 board.ts render）。手機版資訊分層：第一列雙方
+// 資源+回合，第二列拉鋸條，第三列關鍵字，氣泡展開時才佔高。
+const KEYWORD_DEFS                                               = {
+  '燈火': { en: 'LANTERN', text: '審判庭資源，上限 5。放技能與判令卡要花燈火；吃子、踏入海水、破盾、升變都會補燈火。' },
+  '潮力': { en: 'TIDE POWER', text: '海嗣資源，上限 5。海嗣技能要花潮力；吃子、踏入燈光、破盾都會補潮力。' },
+  '受困': { en: 'TRAPPED', text: '踏入敵對地板（審判庭進海水、海嗣進燈光）會受困：下個己方回合不能移動也不能放技能，但得 1 資源。被標記時受困兩回合。' },
+  '護盾': { en: 'CORE SHIELD', text: '核心（大審判官／深海之心）第一次被攻擊只破盾、攻擊者停在原地；破盾方得 1 資源並推進核心腳下領地。滿潮決戰後護盾消散且無法恢復。' },
+  '滿潮': { en: 'FULL TIDE', text: '第 14 回合（入門第 18 回合）起滿潮決戰：雙方護盾消散且無法恢復，必須擊破核心分勝負；48 回合未分勝負依領地＋子力裁定。' },
+  '領地': { en: 'TERRITORY', text: '燈光／石板／海水三種地板。吃子、技能、判令卡與潮汐預告一格一格把地板推向我方；站在敵對地板會受困。' },
+  '勇敢': { en: 'BRAVE', text: '特性：第一次受困被抵消（一次性）。預覽會直接標出「免疫抵消」與原因。' },
+  '守護': { en: 'GUARDIAN', text: '特性：相鄰友軍第一次受困被抵消（一次性）。預覽會標出是哪位友軍的守護生效。' },
+  '標記': { en: 'MARKED', text: '被標記者被吃時攻擊方額外得 1 資源，且受困時間加倍（兩回合）。標記不自動消失。' },
+  '冷卻': { en: 'COOLDOWN', text: '技能放完進入冷卻，回合數見技能卡；迅捷特性冷卻少 1。受困的棋子不能放技能。' },
+  '潮汐預告': { en: 'TIDE FORECAST', text: '棋盤波浪標記格：下一輪領地將向該方推進一格，站在那格的棋子可能被地板覆蓋而受困。' },
+  '反吃威脅': { en: 'RECAPTURE', text: '戰術預覽的「!」標記：落點下回合會被哪位敵人吃掉（或破盾），來源棋子與座標一併標出；不含敵方技能推/拉。' },
+};
+let openKeyword                = null;
+
+function hudIconSvg(kind        )         {
+  const paths                         = {
+    lantern: '<path d="M12 3v3M8 6h8l1.5 12h-11Z"/><path d="M9.5 21h5M12 10v5"/>',
+    wave: '<path d="M3 9c3-3 6-3 9 0s6 3 9 0M3 15c3-3 6-3 9 0s6 3 9 0"/>',
+    shield: '<path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6Z"/><path d="M9 12l2 2 4-4"/>',
+    shieldOff: '<path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6Z"/><path d="M5 5l14 14"/>',
+  };
+  return '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" '
+    + 'stroke-width="1.8" stroke-linecap="square">' + (paths[kind] || paths.lantern) + '</svg>';
+}
+
+function keywordButton(term        )              {
+  const btn = document.createElement('button');
+  btn.setAttribute('type', 'button');
+  btn.className = 'kw-chip' + (openKeyword === term ? ' open' : '');
+  btn.dataset.kw = term;
+  btn.setAttribute('aria-expanded', openKeyword === term ? 'true' : 'false');
+  btn.setAttribute('aria-label', '規則說明：' + term);
+  btn.textContent = term;
+  btn.addEventListener('click', () => {
+    openKeyword = openKeyword === term ? null : term;
+    renderTacticalHud();
+    // Keep keyboard focus on the same chip after the HUD rebuild.
+    const host = el('tactical-hud');
+    if (host) {
+      const again = Array.from(host.querySelectorAll ? host.querySelectorAll('.kw-chip') : [])
+        .find((n) => (n               ).dataset.kw === term)                           ;
+      if (again && typeof again.focus === 'function') again.focus({ preventScroll: true });
+    }
+  });
+  return btn;
+}
+
+function hudSideCard(side      )              {
+  const card = document.createElement('div');
+  const mine = side === mySide && !spectating;
+  const active = state.turn === side && !isOver();
+  card.className = 'thud-side ' + side + (active ? ' active' : '') + (mine ? ' mine' : '');
+  card.dataset.side = side;
+  const head = document.createElement('div');
+  head.className = 'thud-side-head';
+  const name = document.createElement('span');
+  name.className = 'thud-side-name';
+  name.textContent = sideLabel(side) + (mine ? '（你）' : spectating ? '' : '（對手）');
+  const en = document.createElement('span');
+  en.className = 'thud-side-en';
+  en.textContent = side === 'tribunal' ? 'TRIBUNAL' : 'SEABORN';
+  head.appendChild(name);
+  head.appendChild(en);
+  if (active) {
+    const turn = document.createElement('span');
+    turn.className = 'thud-turn-dot';
+    turn.textContent = '行動中';
+    head.appendChild(turn);
+  }
+  card.appendChild(head);
+  // Resource slot: icon + 5 pips (cap) + number, keyword bubble on the label.
+  const resRow = document.createElement('div');
+  resRow.className = 'thud-resource';
+  const icon = document.createElement('span');
+  icon.className = 'thud-res-icon';
+  icon.innerHTML = hudIconSvg(side === 'tribunal' ? 'lantern' : 'wave');
+  resRow.appendChild(icon);
+  resRow.appendChild(keywordButton(resourceLabel(side)));
+  const pips = document.createElement('span');
+  pips.className = 'thud-pips';
+  pips.setAttribute('aria-label', resourceLabel(side) + ' ' + state.resources[side] + ' / ' + RESOURCE_CAP);
+  for (let i = 0; i < RESOURCE_CAP; i++) {
+    const pip = document.createElement('i');
+    pip.className = 'thud-pip' + (i < state.resources[side] ? ' lit' : '');
+    pips.appendChild(pip);
+  }
+  resRow.appendChild(pips);
+  const num = document.createElement('span');
+  num.className = 'thud-res-num num';
+  num.textContent = state.resources[side] + '/' + RESOURCE_CAP;
+  resRow.appendChild(num);
+  card.appendChild(resRow);
+  // Core shield state.
+  const core = state.pieces.find((p) => p.side === side && p.type === 'king');
+  const late = state.round >= lateGameRoundFor(state.difficulty);
+  const shieldRow = document.createElement('div');
+  shieldRow.className = 'thud-shield' + (core && core.alive && core.shield ? ' on' : ' off');
+  const sIcon = document.createElement('span');
+  sIcon.className = 'thud-shield-icon';
+  sIcon.innerHTML = hudIconSvg(core && core.alive && core.shield ? 'shield' : 'shieldOff');
+  shieldRow.appendChild(sIcon);
+  const sText = document.createElement('span');
+  sText.className = 'thud-shield-text';
+  sText.textContent = !core || !core.alive ? '核心已擊破'
+    : core.shield ? '核心護盾尚存'
+    : late ? '護盾已消散（滿潮）' : '核心護盾已破';
+  shieldRow.appendChild(sText);
+  shieldRow.appendChild(keywordButton('護盾'));
+  card.appendChild(shieldRow);
+  return card;
+}
+
+function hudCenter()              {
+  const center = document.createElement('div');
+  center.className = 'thud-center';
+  const late = lateGameRoundFor(state.difficulty);
+  const toLate = late - state.round;
+  const round = document.createElement('div');
+  round.className = 'thud-round';
+  const roundNum = document.createElement('span');
+  roundNum.className = 'thud-round-num num';
+  roundNum.textContent = '第 ' + state.round + ' 回合';
+  const roundEn = document.createElement('span');
+  roundEn.className = 'thud-round-en';
+  roundEn.textContent = 'ROUND ' + state.round + ' / 36';
+  round.appendChild(roundNum);
+  round.appendChild(roundEn);
+  center.appendChild(round);
+  // Phase indicator: 1 移動 -> 2 技能 (or over / waiting).
+  const phase = document.createElement('div');
+  phase.className = 'thud-phase';
+  phase.dataset.phase = state.phase;
+  const phaseText = isOver()
+    ? (effectiveWinner() ? sideLabel(effectiveWinner()        ) + '勝利' : '和局')
+    : spectating ? sideLabel(state.turn) + (state.phase === 'move' ? '移動中' : '技能階段')
+    : myTurn() ? (state.phase === 'move' ? '你的回合：移動' : '你的回合：技能')
+    : mode === 'online' ? '等待對手' : '海嗣行動中';
+  const steps                     = [['move', '1 移動'], ['skill', '2 技能']];
+  for (const [key, label] of steps) {
+    const step = document.createElement('span');
+    step.className = 'thud-step' + (!isOver() && state.phase === key ? ' current' : '');
+    step.textContent = label;
+    phase.appendChild(step);
+  }
+  const phaseLabel = document.createElement('span');
+  phaseLabel.className = 'thud-phase-label';
+  phaseLabel.textContent = phaseText;
+  phase.appendChild(phaseLabel);
+  center.appendChild(phase);
+  // Full-tide countdown / warning.
+  const countdown = document.createElement('div');
+  countdown.className = 'thud-countdown'
+    + (toLate <= 0 ? ' late' : toLate <= 2 ? ' warn' : '');
+  countdown.dataset.toLate = String(toLate);
+  const cdText = document.createElement('span');
+  cdText.textContent = isOver() ? '對局結束'
+    : toLate > 0 ? '距滿潮決戰 ' + toLate + ' 回合（第 ' + late + ' 回合護盾消散）'
+    : '滿潮決戰進行中：護盾消散，擊破核心';
+  countdown.appendChild(cdText);
+  countdown.appendChild(keywordButton('滿潮'));
+  center.appendChild(countdown);
+  return center;
+}
+
+function hudTugBar()              {
+  const counts = terrainCounts(state);
+  const wrap = document.createElement('div');
+  wrap.className = 'thud-tug-wrap';
+  const bar = document.createElement('div');
+  bar.className = 'thud-tug';
+  bar.setAttribute('role', 'img');
+  bar.setAttribute('aria-label', '領地拉鋸：燈光 ' + counts.light + ' 格、石板 '
+    + counts.normal + ' 格、海水 ' + counts.sea + ' 格');
+  bar.dataset.light = String(counts.light);
+  bar.dataset.normal = String(counts.normal);
+  bar.dataset.sea = String(counts.sea);
+  const segs                             = [
+    ['light', counts.light, '燈光 ' + counts.light],
+    ['normal', counts.normal, '石板 ' + counts.normal],
+    ['sea', counts.sea, '海水 ' + counts.sea],
+  ];
+  for (const [kind, count, label] of segs) {
+    const seg = document.createElement('span');
+    seg.className = 'thud-tug-seg seg-' + kind;
+    if (seg.style && typeof seg.style.setProperty === 'function') {
+      seg.style.setProperty('width', (count / 64 * 100) + '%');
+    }
+    seg.dataset.count = String(count);
+    const text = document.createElement('span');
+    text.className = 'thud-tug-label';
+    text.textContent = label;
+    seg.appendChild(text);
+    bar.appendChild(seg);
+  }
+  // Frontier markers at the light/normal and normal/sea boundaries.
+  for (const pct of [counts.light / 64 * 100, (counts.light + counts.normal) / 64 * 100]) {
+    if (pct <= 0 || pct >= 100) continue;
+    const mark = document.createElement('i');
+    mark.className = 'thud-tug-frontier';
+    if (mark.style && typeof mark.style.setProperty === 'function') {
+      mark.style.setProperty('left', pct + '%');
+    }
+    bar.appendChild(mark);
+  }
+  wrap.appendChild(bar);
+  const meta = document.createElement('div');
+  meta.className = 'thud-tug-meta';
+  const modeLabel = mode === 'offline' ? '離線單人' : mode === 'cloud' ? '雲端存檔' : '連線房間 ' + roomCode;
+  const metaText = document.createElement('span');
+  metaText.textContent = modeLabel
+    + (state.pendingTide
+      ? '｜領地預告 ' + coordName(state.pendingTide.x, state.pendingTide.y)
+        + ' 將向' + (state.pendingTide.side === 'tribunal' ? '燈光' : '海水') + '推進'
+      : '')
+    + (spectating ? '｜觀戰中（唯讀）' : '');
+  meta.appendChild(metaText);
+  meta.appendChild(keywordButton('領地'));
+  if (state.pendingTide) meta.appendChild(keywordButton('潮汐預告'));
+  wrap.appendChild(meta);
+  return wrap;
+}
+
+function renderTacticalHud()       {
+  const host = el('tactical-hud');
+  if (!host) return;
+  host.innerHTML = '';
+  host.className = 'thud' + (state.round >= lateGameRoundFor(state.difficulty) && !isOver() ? ' tide-late' : '');
+  host.dataset.round = String(state.round);
+  host.dataset.phase = state.phase;
+  const top = document.createElement('div');
+  top.className = 'thud-top';
+  top.appendChild(hudSideCard('tribunal'));
+  top.appendChild(hudCenter());
+  top.appendChild(hudSideCard('seaborn'));
+  host.appendChild(top);
+  host.appendChild(hudTugBar());
+  const kwRow = document.createElement('div');
+  kwRow.className = 'kw-row';
+  const kwLabel = document.createElement('span');
+  kwLabel.className = 'kw-row-label';
+  kwLabel.textContent = 'RULES // 規則';
+  kwRow.appendChild(kwLabel);
+  for (const term of ['受困', '勇敢', '守護', '標記', '冷卻', '反吃威脅']) {
+    kwRow.appendChild(keywordButton(term));
+  }
+  host.appendChild(kwRow);
+  if (openKeyword && KEYWORD_DEFS[openKeyword]) {
+    const def = KEYWORD_DEFS[openKeyword];
+    const bubble = document.createElement('div');
+    bubble.className = 'kw-bubble';
+    bubble.setAttribute('role', 'note');
+    bubble.dataset.kw = openKeyword;
+    const bHead = document.createElement('div');
+    bHead.className = 'kw-bubble-head';
+    const bTitle = document.createElement('span');
+    bTitle.className = 'kw-bubble-title';
+    bTitle.textContent = openKeyword;
+    const bEn = document.createElement('span');
+    bEn.className = 'kw-bubble-en';
+    bEn.textContent = def.en;
+    const close = document.createElement('button');
+    close.setAttribute('type', 'button');
+    close.className = 'kw-bubble-close';
+    close.textContent = '關閉';
+    close.setAttribute('aria-label', '關閉規則說明');
+    close.addEventListener('click', () => { openKeyword = null; renderTacticalHud(); });
+    bHead.appendChild(bTitle);
+    bHead.appendChild(bEn);
+    bHead.appendChild(close);
+    bubble.appendChild(bHead);
+    const bText = document.createElement('p');
+    bText.className = 'kw-bubble-text';
+    bText.textContent = def.text;
+    bubble.appendChild(bText);
+    host.appendChild(bubble);
+  }
+}
+
+// web/modules/hud.ts — concatenation unit of the web bundle (see scripts/build-web.mjs).
+// Modules share one scope in bundle order; this file is not loaded directly
+// (ES modules would fail under file:// CORS), bundle.js is the artifact.
+// HUD/shell panels: settlement, home/files/chapter/daily/shop.
 // ---------- tide banner / settlement / game over ----------
 let tideVoiceRound = -1;
 function updateTideBanner()       {
@@ -4502,21 +7883,33 @@ function onGameOver()       {
     if (state.round <= 15) localMeta.flags['speed-win'] = true;
     if (mode === 'online') localMeta.flags['online-win'] = true;
   }
-  if (currentStageId) {
-    const stars = computeStars();
-    if (stars > (localMeta.stars[currentStageId] || 0)) localMeta.stars[currentStageId] = stars;
-    if (stars > 0) {
-      localMeta.resources.lampOil += 20 * stars;
-      localMeta.resources.tideShard += stars;
+  const stars = currentStageId ? computeStars() : 0;
+  const prevStars = currentStageId
+    ? (growthSnapshot?.stars[currentStageId] ?? localMeta.stars[currentStageId] ?? 0) : 0;
+  const newStars = Math.max(0, stars - prevStars);
+  if (currentStageId && stars > (localMeta.stars[currentStageId] || 0)) {
+    localMeta.stars[currentStageId] = stars;
+  }
+  // Currency: offline mirrors the backend table locally (labelled 本機紀錄);
+  // cloud/online never grant locally — the server ledger is authoritative
+  // and settlement feedback refreshes from it. Star reward pays only for
+  // newly earned stars, matching the backend anti-farm rule.
+  let granted = { coins: 0, shards: 0 };
+  if (mode === 'offline' && !spectating) {
+    const qualifying = state.log.length >= 4 || (currentStageId !== null && won);
+    if (qualifying) {
+      const base = localFinishReward(
+        state.difficulty, won ? 'win' : effectiveWinner() ? 'loss' : 'draw', !!currentStageId);
+      granted = {
+        coins: base.coins + newStars * 40,
+        shards: base.shards + newStars * 2,
+      };
+      localMeta.resources.lampOil += granted.coins;
+      localMeta.resources.tideShard += granted.shards;
     }
-    saveLocalMeta();
-    // Backend settles campaign stars/rewards itself when a cloud campaign
-    // game finishes; refresh wallet+campaign, meta POST is fallback only.
-    if (mode === 'cloud') void loadMetaRemote();
-    else void metaApi('POST', '/api/meta/chapters/' + currentStageId + '/result',
-      { stars, rounds: state.round, winnerSide: effectiveWinner() });
   }
   saveLocalMeta();
+  buildSettlementFeedback(stars, newStars, granted);
   renderShell();
 }
 function renderSettlement()       {
@@ -4534,6 +7927,7 @@ function renderSettlement()       {
     mode, gameId, seq, effectiveWinner(), endReasonText || state.endReason,
     state.round, onlinePlayers, currentStageId, spectating,
     state.pieces.filter((q) => q.alive).length, terrainCounts(state), state.resources,
+    settlementFeedback?.syncState, settlementFeedback?.coinsTo, settlementFeedback?.missions?.length,
   ]);
   screenFx(won && !spectating ? 'win-rain' : effectiveWinner() === 'seaborn' ? 'lose-flood' : effectiveWinner() ? 'win-rain' : 'draw-tide');
   if (key === settlementRenderKey && body.children.length) return;
@@ -4568,29 +7962,27 @@ function renderSettlement()       {
     body.appendChild(starEl);
     const note = document.createElement('p');
     note.className = 'muted';
-    note.textContent = '星級條件：獲勝 1 星、艾麗妮存活 1 星、18 回合內獲勝 1 星。' +
-      (stars > 0 ? '獎勵燈油 ' + 20 * stars + '、潮汐碎片 ' + stars + ' 已入帳（' + (metaRemoteOk ? '後台同步中' : '本機紀錄') + '）。' : '');
+    note.textContent = '星級條件：獲勝 1 星、艾麗妮存活 1 星、18 回合內獲勝 1 星。'
+      + '新星每顆獎勵燈油 40、潮汐碎片 2（只發新星，重打不重複領）。';
     body.appendChild(note);
   }
+  renderGrowthSettlement(body);
   const row = document.createElement('div');
-  row.className = 'controls';
+  row.className = 'controls settle-actions';
   const again = document.createElement('button');
   again.setAttribute('type', 'button');
-  again.className = 'btn-primary';
-  again.textContent = mode === 'online' ? (spectating ? '回連線大廳' : '開新房間再戰') : '再來一局';
-  again.addEventListener('click', () => {
-    if (mode === 'online' && !spectating) el('room-create')?.dispatchEvent(new Event('click'));
-    else if (mode === 'online') { message = '已回到連線大廳，可開房、加入、配對或觀戰。'; render(); }
-    else el('restart')?.dispatchEvent(new Event('click'));
-  });
+  again.className = 'btn-primary settle-again';
+  again.textContent = mode === 'online' ? (spectating ? '回連線大廳' : '開新房間再戰') : '再來一局（同模式同難度）';
+  again.addEventListener('click', () => restartSameGame());
   row.appendChild(again);
   if (currentStageId) {
     const idx = CAMPAIGN.findIndex((c) => c.id === currentStageId);
     if (idx >= 0 && idx < CAMPAIGN.length - 1 && won) {
       const next = document.createElement('button');
       next.setAttribute('type', 'button');
-      next.textContent = '下一節點';
-      next.addEventListener('click', () => { selectedStage = CAMPAIGN[idx + 1].id; showView('chapter'); });
+      next.className = 'settle-next-stage';
+      next.textContent = '直接挑戰下一節點：' + CAMPAIGN[idx + 1].title;
+      next.addEventListener('click', () => startCampaignStage(CAMPAIGN[idx + 1].id));
       row.appendChild(next);
     }
   }
@@ -4624,13 +8016,13 @@ function renderResourcesInto(host                    )       {
     host.appendChild(box);
   }
 }
-                                                                                                       
+                                                                                                                                                                       
 const DAILY_TASKS              = [
-  { id: 'play-1', title: '完成 1 場對局', goal: 1, reward: 30, progress: () => localMeta.counters.plays },
-  { id: 'win-1', title: '贏得 1 場對局', goal: 1, reward: 40, progress: () => localMeta.counters.wins },
-  { id: 'skill-3', title: '施放 3 次技能', goal: 3, reward: 25, progress: () => localMeta.counters.skills },
-  { id: 'capture-3', title: '吃掉 3 顆敵子', goal: 3, reward: 25, progress: () => localMeta.counters.captures },
-  { id: 'card-1', title: '打出 1 張判令卡', goal: 1, reward: 20, progress: () => localMeta.counters.cards },
+  { id: 'play-1', title: '完成 1 場對局', goal: 1, reward: 30, counterKey: 'plays', progress: () => localMeta.counters.plays },
+  { id: 'win-1', title: '贏得 1 場對局', goal: 1, reward: 40, counterKey: 'wins', progress: () => localMeta.counters.wins },
+  { id: 'skill-3', title: '施放 3 次技能', goal: 3, reward: 25, counterKey: 'skills', progress: () => localMeta.counters.skills },
+  { id: 'capture-3', title: '吃掉 3 顆敵子', goal: 3, reward: 25, counterKey: 'captures', progress: () => localMeta.counters.captures },
+  { id: 'card-1', title: '打出 1 張判令卡', goal: 1, reward: 20, counterKey: 'cards', progress: () => localMeta.counters.cards },
 ];
 function taskRow(task           , withClaim         )              {
   const row = document.createElement('div');
@@ -4667,12 +8059,23 @@ function taskRow(task           , withClaim         )              {
 async function claimTask(task           )                {
   const remote = await metaApi('POST', '/api/missions/' + task.id + '/claim', {})
     || await metaApi('POST', '/api/meta/daily/claim', { taskId: task.id });
+  if (!remote && remoteMissions) {
+    message = '任務領取失敗（後台未回應），未入帳、未標記已領，稍後重試。';
+    render();
+    return;
+  }
   if (remote?.wallet) applyWallet(remote.wallet);
   else if (remote?.resources) localMeta.resources = { ...localMeta.resources, ...remote.resources };
   else if (!remoteMissions) localMeta.resources.lampOil += task.reward;
   if (remote?.missions?.missions) remoteMissions = remote.missions.missions;
   localMeta.taskClaimed[task.id] = todayKey();
   saveLocalMeta();
+  if (settlementFeedback) {
+    settlementFeedback.missions = growthMissionRows();
+    settlementFeedback.coinsTo = localMeta.resources.lampOil;
+    settlementRenderKey = '';
+    renderSettlement();
+  }
   renderShell();
 }
 function renderHome()       {
@@ -4714,7 +8117,7 @@ function renderHome()       {
     const preview = remoteMissions && remoteMissions.length
       ? remoteMissions.filter((m) => m.period === 'daily').slice(0, 3).map((m) => ({
           id: m.id, title: m.title, goal: m.target, reward: m.reward?.coins ?? 0,
-          progress: () => m.progress || 0,
+          counterKey: 'plays'         , progress: () => m.progress || 0,
         }))
       : DAILY_TASKS.slice(0, 3);
     for (const task of preview) tasks.appendChild(taskRow(task, false));
@@ -4905,7 +8308,7 @@ function renderChapterDetail()       {
   const rows                     = [
     ['難度', stage.difficulty],
     ['星級', (localMeta.stars[stage.id] || 0) + '/3（獲勝、艾麗妮存活、18 回合內）'],
-    ['獎勵', '每星燈油 20 + 潮汐碎片 1'],
+    ['獎勵', '新星每顆燈油 40 + 潮汐碎片 2（只發新星）'],
     ['狀態', locked ? '未解鎖：先通過前一節點' : '可出發'],
   ];
   for (const [k, v] of rows) {
@@ -4946,10 +8349,10 @@ function achievementUnlocked(id        )          {
   }
 }
 const THEME_ITEMS = [
-  { id: 'terminal', name: '終端炭灰', desc: '預設主題：#313131 面板、青色選取。', price: 0, swatch: ['#313131', '#1B1B1B', '#2FD4C4', '#F2C14E'] },
-  { id: 'lantern', name: '燈塔暖光', desc: '暖色面板與提燈金選取，夜守海岸。', price: 60, swatch: ['#37312A', '#241A05', '#FFC95E', '#F5F5F2'] },
-  { id: 'deepsea', name: '深海夜航', desc: '深海藍綠面板，潮汐碎片的顏色。', price: 60, swatch: ['#22363C', '#101E23', '#2FD4C4', '#7FD4F2'] },
-  { id: 'hazard', name: '黃黑警戒', desc: '警告黃黑配給，滿潮決戰專用。', price: 90, swatch: ['#333333', '#111111', '#FFD400', '#FF7A1A'] },
+  { id: 'terminal', name: '終端炭灰', desc: '預設主題：#313131 面板、青色選取。', swatch: ['#313131', '#1B1B1B', '#2FD4C4', '#F2C14E'] },
+  { id: 'lantern', name: '燈塔暖光', desc: '暖色面板與提燈金選取，夜守海岸。', swatch: ['#37312A', '#241A05', '#FFC95E', '#F5F5F2'] },
+  { id: 'deepsea', name: '深海夜航', desc: '深海藍綠面板，潮汐碎片的顏色。', swatch: ['#22363C', '#101E23', '#2FD4C4', '#7FD4F2'] },
+  { id: 'hazard', name: '黃黑警戒', desc: '警告黃黑配給，滿潮決戰專用。', swatch: ['#333333', '#111111', '#FFD400', '#FF7A1A'] },
 ];
 function renderDaily()       {
   const signin = el('daily-signin');
@@ -4983,6 +8386,7 @@ function renderDaily()       {
           title: (m.period === 'weekly' ? '每週 · ' : '每日 · ') + m.title,
           goal: m.target,
           reward: m.reward?.coins ?? 0,
+          counterKey: 'plays'         ,
           progress: () => m.progress || 0,
         }, true));
       }
@@ -5019,46 +8423,16 @@ function renderDaily()       {
       achievements.appendChild(row);
     }
   }
-  renderResourcesInto(el('shop-resources'));
-  const shop = el('shop-grid');
-  if (shop) {
-    shop.innerHTML = '';
-    for (const item of THEME_ITEMS) {
-      const owned = localMeta.themesOwned.includes(item.id);
-      const equipped = settings.theme === item.id;
-      const box = document.createElement('div');
-      box.className = 'shop-item';
-      const swatch = document.createElement('div');
-      swatch.className = 'theme-swatch';
-      swatch.setAttribute('aria-hidden', 'true');
-      for (const color of item.swatch) {
-        const chip = document.createElement('i');
-        if (chip.style) chip.style.background = color;
-        swatch.appendChild(chip);
-      }
-      box.appendChild(swatch);
-      const name = document.createElement('div');
-      name.className = 'task-title';
-      name.textContent = item.name + (equipped ? '（使用中）' : '');
-      box.appendChild(name);
-      const desc = document.createElement('div');
-      desc.className = 'muted';
-      desc.textContent = item.desc;
-      box.appendChild(desc);
-      const btn = document.createElement('button');
-      btn.setAttribute('type', 'button');
-      btn.className = equipped ? '' : 'btn-primary';
-      btn.textContent = equipped ? '使用中' : owned ? '切換主題' : '兌換 · 燈油 ' + item.price;
-      btn.disabled = equipped || (!owned && localMeta.resources.lampOil < item.price);
-      btn.addEventListener('click', () => void buyOrEquipTheme(item.id, item.price));
-      box.appendChild(btn);
-      shop.appendChild(box);
-    }
-  }
+  renderShop();
 }
 async function claimAchievement(id        )                {
   const remote = await metaApi('POST', '/api/achievements/' + id + '/claim', {})
     || await metaApi('POST', '/api/meta/achievements/claim', { achievementId: id });
+  if (!remote && remoteAchievements) {
+    message = '成就領取失敗（後台未回應），未入帳、未標記已領，稍後重試。';
+    render();
+    return;
+  }
   if (remote?.wallet) applyWallet(remote.wallet);
   else if (remote?.resources) localMeta.resources = { ...localMeta.resources, ...remote.resources };
   else if (!remoteAchievements) localMeta.resources.lampOil += 30;
@@ -5068,25 +8442,12 @@ async function claimAchievement(id        )                {
   }
   if (!localMeta.achievementsClaimed.includes(id)) localMeta.achievementsClaimed.push(id);
   saveLocalMeta();
-  renderShell();
-}
-async function buyOrEquipTheme(id        , price        )                {
-  const backendId = THEME_TO_BACKEND[id];
-  if (!localMeta.themesOwned.includes(id)) {
-    const remote = (backendId && await metaApi('POST', '/api/shop/' + backendId + '/purchase', {}))
-      || await metaApi('POST', '/api/meta/shop/purchase', { itemId: id });
-    if (remote?.wallet) applyWallet(remote.wallet);
-    else if (remote?.resources) localMeta.resources = { ...localMeta.resources, ...remote.resources };
-    else if (!metaRemoteOk) localMeta.resources.lampOil -= price;
-    else { renderShell(); return; } // backend refused (funds): do not grant locally
-    localMeta.themesOwned.push(id);
+  if (settlementFeedback) {
+    settlementFeedback.achievements = growthAchievementRows();
+    settlementFeedback.coinsTo = localMeta.resources.lampOil;
+    settlementRenderKey = '';
+    renderSettlement();
   }
-  settings.theme = id;
-  saveLocalMeta();
-  saveShellSettings();
-  if (backendId) void metaApi('PUT', '/api/appearance', { theme: backendId });
-  void metaApi('POST', '/api/meta/shop/equip', { itemId: id });
-  applySettingsUI();
   renderShell();
 }
 async function claimSignin()                {
@@ -5112,207 +8473,534 @@ function renderShell()       {
   renderDaily();
 }
 
-// ---------- ambience canvas + synthesized music ----------
-let ambienceStarted = false;
-function startAmbience()       {
-  if (ambienceStarted) return;
-  const canvas = el('ambience')                            ;
-  if (!canvas || typeof canvas.getContext !== 'function') return;
-  if (typeof window.requestAnimationFrame !== 'function') return;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  ambienceStarted = true;
-                                                                                             
+// web/modules/growth.ts — concatenation unit of the web bundle (see scripts/build-web.mjs).
+// Modules share one scope in bundle order; this file is not loaded directly
+// (ES modules would fail under file:// CORS), bundle.js is the artifact.
+// Stage E growth loop: settlement feedback (mission progress animation,
+// currency count-up, campaign stars, achievement unlock prompts), shop
+// theme/line-pack preview-before-apply, and one-click same-mode restart.
+// Backend daily-economy APIs are authoritative when reachable; on failure
+// everything is labelled 本機紀錄 and never pretends to be synced.
+
+// ---------- settlement feedback ----------
+                            
                                                                          
-  let motes         = [];
-  let sparkles            = [];
-  let ambienceDpr = 1;
-  let ambienceW = 800;
-  let ambienceH = 600;
-  const resize = ()       => {
-    ambienceW = window.innerWidth || 800;
-    ambienceH = window.innerHeight || 600;
-    ambienceDpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
-    canvas.width = Math.round(ambienceW * ambienceDpr);
-    canvas.height = Math.round(ambienceH * ambienceDpr);
-    canvas.style.width = ambienceW + 'px';
-    canvas.style.height = ambienceH + 'px';
-    const areaScale = Math.min(1.6, Math.max(0.55, ambienceW * ambienceH / 900000));
-    motes = Array.from({ length: Math.round(118 * areaScale) }, () => {
-      const depth = Math.random();
+                                                           
+ 
+                          
+                                                       
+                                                                           
+                                            
+                               
+                                                                                      
+                                  
+ 
+
+function growthMissionRows()                     {
+  const snap = growthSnapshot;
+  if (remoteMissions && remoteMissions.length) {
+    return remoteMissions
+      .map((m) => {
+        const before = snap?.missionProgress[m.id] ?? m.progress ?? 0;
+        const after = m.progress || 0;
+        return {
+          id: m.id, title: (m.period === 'weekly' ? '每週 · ' : '每日 · ') + m.title,
+          before: Math.min(before, m.target), after: Math.min(after, m.target),
+          goal: m.target, claimable: !!m.claimable, remote: true,
+          rewardCoins: m.reward?.coins ?? 0,
+        };
+      })
+      .filter((r) => r.after > r.before || r.claimable)
+      .sort((a, b) => Number(b.claimable) - Number(a.claimable))
+      .slice(0, 4);
+  }
+  return DAILY_TASKS
+    .map((task) => {
+      const before = snap ? Math.min(snap.counters[task.counterKey], task.goal) : task.progress();
+      const after = Math.min(task.progress(), task.goal);
       return {
-        x: Math.random() * ambienceW, y: Math.random() * ambienceH,
-        r: 0.55 + depth * 2.3, v: 0.07 + depth * 0.34,
-        drift: Math.random() * 6.28, depth,
+        id: task.id, title: task.title, before, after, goal: task.goal,
+        claimable: after >= task.goal && localMeta.taskClaimed[task.id] !== todayKey(),
+        remote: false, rewardCoins: task.reward,
       };
-    });
-    sparkles = Array.from({ length: Math.round(72 * areaScale) }, () => ({
-      x: Math.random() * ambienceW,
-      y: ambienceH * (0.58 + Math.random() * 0.4),
-      phase: Math.random() * 6.28, size: 2 + Math.random() * 7,
-    }));
-  };
-  resize();
-  if (typeof window.addEventListener === 'function') window.addEventListener('resize', resize);
-  let t = 0;
-  let lastFrame = 0;
-  const frame = (now = 0)       => {
-    window.requestAnimationFrame(frame);
-    if (!settings.ambience || settings.reduced || !settings.anim) return;
-    if (typeof document !== 'undefined' && document.hidden) return;
-    // Phone protection: if frames are consistently slow, draw every other
-    // frame's worth of motion instead of piling up work.
-    if (lastFrame && now - lastFrame > 42 && Math.floor(now / 16) % 2 === 0) return;
-    lastFrame = now;
-    t += 0.016;
-    ctx.setTransform(ambienceDpr, 0, 0, ambienceDpr, 0, 0);
-    ctx.clearRect(0, 0, ambienceW, ambienceH);
-    const lush = fxLevel() === 'high';
-    // Distant coast: horizon glow, tribunal tower windows, lighthouse beam.
-    const horizon = ambienceH * 0.62;
-    const skyGlow = ctx.createLinearGradient(0, 0, 0, horizon);
-    skyGlow.addColorStop(0, 'rgba(159,216,222,0.035)');
-    skyGlow.addColorStop(0.72, 'rgba(242,193,78,0.045)');
-    skyGlow.addColorStop(1, 'rgba(30,110,126,0.10)');
-    ctx.fillStyle = skyGlow;
-    ctx.fillRect(0, 0, ambienceW, horizon);
-    ctx.fillStyle = 'rgba(10,14,15,0.34)';
-    for (let i = 0; i < (lush ? 7 : 4); i++) {
-      const x = ambienceW * (0.04 + i * 0.145);
-      const towerH = 54 + ((i * 37) % 72);
-      ctx.fillRect(x, horizon - towerH, 26 + (i % 3) * 9, towerH);
-      ctx.fillStyle = 'rgba(255,233,168,0.34)';
-      for (let wy = horizon - towerH + 12; wy < horizon - 10; wy += 17) {
-        if ((Math.floor(wy) + i) % 3 !== 0) ctx.fillRect(x + 6 + (i % 2) * 8, wy, 3, 4);
-      }
-      ctx.fillStyle = 'rgba(10,14,15,0.34)';
-    }
-    const lampX = ambienceW * 0.86;
-    const lampY = horizon - 118;
-    ctx.fillStyle = 'rgba(10,14,15,0.52)';
-    ctx.beginPath();
-    ctx.moveTo(lampX - 13, horizon); ctx.lineTo(lampX - 6, lampY);
-    ctx.lineTo(lampX + 7, lampY); ctx.lineTo(lampX + 15, horizon); ctx.closePath(); ctx.fill();
-    const beamAngle = Math.sin(t * 0.22) * 0.38 - 0.12;
-    ctx.save();
-    ctx.translate(lampX, lampY + 4);
-    ctx.rotate(beamAngle);
-    const beam = ctx.createLinearGradient(0, 0, -ambienceW * 0.42, 0);
-    beam.addColorStop(0, 'rgba(255,246,216,0.20)');
-    beam.addColorStop(1, 'rgba(255,246,216,0)');
-    ctx.fillStyle = beam;
-    ctx.beginPath();
-    ctx.moveTo(0, 0); ctx.lineTo(-ambienceW * 0.42, -34); ctx.lineTo(-ambienceW * 0.42, 34);
-    ctx.closePath(); ctx.fill();
-    ctx.restore();
-    ctx.beginPath(); ctx.arc(lampX, lampY + 4, 5, 0, 6.29);
-    ctx.fillStyle = 'rgba(255,246,216,0.82)'; ctx.fill();
-    // Fog bands at three depths.
-    for (let i = 0; i < (lush ? 5 : 3); i++) {
-      const y = ambienceH * (0.16 + i * 0.17) + Math.sin(t * (0.22 + i * 0.05) + i) * (8 + i * 3);
-      ctx.fillStyle = 'rgba(184,184,178,' + (0.028 + i * 0.009) + ')';
-      ctx.fillRect(-30, y, ambienceW + 60, 34 + i * 13);
-    }
-    // Lantern motes / sea foam motes in depth layers.
-    for (const mote of motes) {
-      if (!lush && mote.depth < 0.42) continue;
-      mote.y -= mote.v;
-      mote.x += Math.sin(t * (0.7 + mote.depth) + mote.drift) * (0.12 + mote.depth * 0.28);
-      if (mote.y < -5) { mote.y = ambienceH + 5; mote.x = Math.random() * ambienceW; }
-      const seaSide = mote.x > ambienceW * 0.58;
-      ctx.beginPath();
-      ctx.arc(mote.x, mote.y, mote.r, 0, 6.29);
-      ctx.fillStyle = seaSide
-        ? 'rgba(159,216,222,' + (0.16 + mote.depth * 0.34) + ')'
-        : 'rgba(242,193,78,' + (0.20 + mote.depth * 0.42) + ')';
-      ctx.fill();
-      if (lush && mote.depth > 0.82) {
-        ctx.beginPath(); ctx.arc(mote.x, mote.y, mote.r * 2.7, 0, 6.29);
-        ctx.fillStyle = seaSide ? 'rgba(127,212,242,0.055)' : 'rgba(242,193,78,0.065)';
-        ctx.fill();
-      }
-    }
-    // Sea surface sparkles below the horizon.
-    ctx.lineWidth = 1.2;
-    for (const sparkle of sparkles) {
-      const alpha = 0.08 + 0.22 * (0.5 + 0.5 * Math.sin(t * 1.7 + sparkle.phase));
-      ctx.strokeStyle = 'rgba(191,243,245,' + alpha + ')';
-      ctx.beginPath();
-      ctx.moveTo(sparkle.x - sparkle.size, sparkle.y);
-      ctx.lineTo(sparkle.x + sparkle.size, sparkle.y + Math.sin(t + sparkle.phase) * 1.6);
-      ctx.stroke();
-    }
-    // Foreground reef silhouettes + layered wave lines.
-    ctx.fillStyle = 'rgba(8,12,13,0.42)';
-    ctx.beginPath();
-    ctx.moveTo(0, ambienceH);
-    for (let x = 0; x <= ambienceW; x += 46) {
-      ctx.lineTo(x, ambienceH - 18 - Math.abs(Math.sin(x * 0.018 + 1.4)) * 34);
-    }
-    ctx.lineTo(ambienceW, ambienceH); ctx.closePath(); ctx.fill();
-    for (let row = 0; row < (lush ? 4 : 2); row++) {
-      ctx.beginPath();
-      ctx.strokeStyle = 'rgba(47,212,196,' + (0.22 - row * 0.035) + ')';
-      ctx.lineWidth = 1.6 - row * 0.18;
-      const baseY = ambienceH - 22 - row * 17;
-      for (let x = 0; x <= ambienceW; x += 14) {
-        const y = baseY + Math.sin(x * 0.02 + t * (1.05 + row * 0.38)) * (3.4 + row);
-        if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-      }
-      ctx.stroke();
-    }
-  };
-  window.requestAnimationFrame(frame);
-}
-let musicNodes                                         = null;
-function setMusic(on         )       {
-  try {
-    if (!on) {
-      if (musicNodes) { musicNodes.stop(); musicNodes = null; }
-      return;
-    }
-    if (musicNodes) { musicNodes.gain.gain.value = settings.musicVol / 100 * 0.16; return; }
-    const AC = (window       ).AudioContext || (window       ).webkitAudioContext;
-    if (!AC) return;
-    if (!audioCtx) audioCtx = new AC();
-    if (audioCtx.state === 'suspended') void audioCtx.resume();
-    const gain = audioCtx.createGain();
-    gain.gain.value = settings.musicVol / 100 * 0.16;
-    gain.connect(audioCtx.destination);
-    // Sea: looped filtered noise with slow swell LFO.
-    const len = audioCtx.sampleRate * 3;
-    const buffer = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
-    const data = buffer.getChannelData(0);
-    let last = 0;
-    for (let i = 0; i < len; i++) { const white = Math.random() * 2 - 1; last = (last + 0.03 * white) / 1.03; data[i] = last * 3.2; }
-    const noise = audioCtx.createBufferSource();
-    noise.buffer = buffer; noise.loop = true;
-    const filter = audioCtx.createBiquadFilter();
-    filter.type = 'lowpass'; filter.frequency.value = 420;
-    const swell = audioCtx.createGain(); swell.gain.value = 0.6;
-    const lfo = audioCtx.createOscillator(); lfo.frequency.value = 0.09;
-    const lfoGain = audioCtx.createGain(); lfoGain.gain.value = 0.35;
-    lfo.connect(lfoGain).connect(swell.gain);
-    noise.connect(filter).connect(swell).connect(gain);
-    noise.start(); lfo.start();
-    // Lantern hum: soft low sine.
-    const hum = audioCtx.createOscillator();
-    hum.type = 'sine'; hum.frequency.value = 196;
-    const humGain = audioCtx.createGain(); humGain.gain.value = 0.05;
-    hum.connect(humGain).connect(gain);
-    hum.start();
-    musicNodes = { gain, stop: () => { try { noise.stop(); lfo.stop(); hum.stop(); gain.disconnect(); } catch { /* already stopped */ } } };
-  } catch { /* music is optional */ }
+    })
+    .filter((r) => r.after > r.before || r.claimable)
+    .slice(0, 4);
 }
 
+function growthAchievementRows()                                 {
+  const before = new Set(growthSnapshot?.achievementsUnlocked || []);
+  const rows                                 = [];
+  for (const def of ACHIEVEMENTS) {
+    const remote = remoteAchievements?.find((a) => a.id === def.id);
+    const unlocked = remote ? !!remote.unlockedAt : achievementUnlocked(def.id);
+    if (!unlocked || before.has(def.id)) continue;
+    rows.push({
+      id: def.id, name: def.name,
+      rewardCoins: (def       ).reward?.coins ?? 30,
+      claimed: remote ? !!remote.claimedAt : localMeta.achievementsClaimed.includes(def.id),
+    });
+  }
+  return rows;
+}
+
+function buildSettlementFeedback(
+  stars        , newStars        , granted                                   ,
+)       {
+  const snap = growthSnapshot;
+  const rewardFromGame = (lastGameRewards || []).reduce(
+    (acc, r) => {
+      if (r.currency === 'coins') acc.coins += Number(r.amount) || 0;
+      if (r.currency === 'shards') acc.shards += Number(r.amount) || 0;
+      return acc;
+    }, { coins: 0, shards: 0 });
+  settlementFeedback = {
+    syncState: mode === 'offline' ? 'local' : 'pending',
+    coinsFrom: snap?.resources.lampOil ?? localMeta.resources.lampOil - granted.coins,
+    coinsTo: localMeta.resources.lampOil,
+    shardsFrom: snap?.resources.tideShard ?? localMeta.resources.tideShard - granted.shards,
+    shardsTo: localMeta.resources.tideShard,
+    rewardCoins: mode === 'offline' ? granted.coins : rewardFromGame.coins,
+    rewardShards: mode === 'offline' ? granted.shards : rewardFromGame.shards,
+    missions: growthMissionRows(),
+    achievements: growthAchievementRows(),
+    stars, newStars,
+  };
+  if (mode !== 'offline') void refreshSettlementRemote();
+}
+
+/** Refresh wallet/missions/achievements from the backend and re-render. */
+async function refreshSettlementRemote()                {
+  const ok = await loadMetaRemote();
+  if (!settlementFeedback) return;
+  settlementFeedback.syncState = ok ? 'remote' : 'failed';
+  if (ok) {
+    settlementFeedback.coinsTo = localMeta.resources.lampOil;
+    settlementFeedback.shardsTo = localMeta.resources.tideShard;
+    settlementFeedback.rewardCoins = Math.max(0,
+      settlementFeedback.coinsTo - settlementFeedback.coinsFrom);
+    settlementFeedback.rewardShards = Math.max(0,
+      settlementFeedback.shardsTo - settlementFeedback.shardsFrom);
+    settlementFeedback.missions = growthMissionRows();
+    settlementFeedback.achievements = growthAchievementRows();
+  }
+  settlementRenderKey = '';
+  renderSettlement();
+  renderShell();
+}
+
+function countUp(el             , from        , to        )       {
+  el.dataset.from = String(from);
+  el.dataset.to = String(to);
+  if (from === to || settings.reduced || !settings.anim
+    || typeof window.requestAnimationFrame !== 'function') {
+    el.textContent = String(to);
+    return;
+  }
+  const started = Date.now();
+  const step = ()       => {
+    const t = Math.min(1, (Date.now() - started) / 700);
+    el.textContent = String(Math.round(from + (to - from) * t));
+    if (t < 1) window.requestAnimationFrame(step);
+  };
+  el.textContent = String(from);
+  window.requestAnimationFrame(step);
+}
+
+function renderGrowthSettlement(body             )       {
+  const fb = settlementFeedback;
+  if (!fb) return;
+  const box = document.createElement('div');
+  box.className = 'settle-growth';
+  const head = document.createElement('div');
+  head.className = 'settle-growth-head';
+  const title = document.createElement('span');
+  title.className = 'task-title';
+  title.textContent = '成長結算';
+  head.appendChild(title);
+  const source = document.createElement('span');
+  source.className = 'tag settle-source';
+  source.textContent = fb.syncState === 'remote' ? '後台已同步'
+    : fb.syncState === 'pending' ? '後台同步中…'
+    : fb.syncState === 'failed' ? '後台同步失敗，顯示本機紀錄（未假裝同步）'
+    : '本機紀錄（未同步）';
+  head.appendChild(source);
+  box.appendChild(head);
+  // Currency count-up: balance before -> after, reward delta called out.
+  const wallet = document.createElement('div');
+  wallet.className = 'settle-wallet';
+  for (const [label, from, to, reward] of [
+    ['燈油', fb.coinsFrom, fb.coinsTo, fb.rewardCoins],
+    ['潮汐碎片', fb.shardsFrom, fb.shardsTo, fb.rewardShards],
+  ]                                      ) {
+    const cell = document.createElement('div');
+    cell.className = 'resource settle-coin';
+    const name = document.createElement('span');
+    name.className = 'r-name';
+    name.textContent = label;
+    const val = document.createElement('span');
+    val.className = 'r-val num settle-count';
+    countUp(val, from, to);
+    const delta = document.createElement('span');
+    delta.className = 'tag' + (reward > 0 ? ' done' : '');
+    delta.textContent = reward > 0 ? '入帳 +' + reward : '無入帳';
+    cell.appendChild(name); cell.appendChild(val); cell.appendChild(delta);
+    wallet.appendChild(cell);
+  }
+  box.appendChild(wallet);
+  if (currentStageId && fb.stars > 0) {
+    const starNote = document.createElement('p');
+    starNote.className = 'muted settle-stars-note';
+    starNote.textContent = fb.newStars > 0
+      ? '遠征星級 +' + fb.newStars + '（新星獎勵已計入上方入帳）。'
+      : '遠征星級 ' + fb.stars + ' 星（未超過最佳紀錄，無新星獎勵）。';
+    box.appendChild(starNote);
+  }
+  // Mission progress: bar animates from the pre-game snapshot to now.
+  for (const row of fb.missions) {
+    const wrap = document.createElement('div');
+    wrap.className = 'task-row settle-mission';
+    wrap.dataset.missionId = row.id;
+    const main = document.createElement('div');
+    main.className = 'task-main';
+    const t = document.createElement('div');
+    t.className = 'task-title';
+    t.textContent = row.title;
+    main.appendChild(t);
+    const bar = document.createElement('div');
+    bar.className = 'progress settle-progress';
+    const fill = document.createElement('i');
+    if (fill.style) {
+      fill.style.width = Math.round((row.before / row.goal) * 100) + '%';
+      if (typeof window.requestAnimationFrame === 'function' && settings.anim && !settings.reduced) {
+        window.requestAnimationFrame(() => {
+          if (fill.style) fill.style.width = Math.round((row.after / row.goal) * 100) + '%';
+        });
+      } else fill.style.width = Math.round((row.after / row.goal) * 100) + '%';
+    }
+    bar.appendChild(fill);
+    main.appendChild(bar);
+    wrap.appendChild(main);
+    const tag = document.createElement('span');
+    tag.className = 'tag' + (row.after >= row.goal ? ' done' : '');
+    tag.textContent = row.before + ' → ' + row.after + '/' + row.goal + ' · 燈油 ' + row.rewardCoins;
+    wrap.appendChild(tag);
+    if (row.claimable) {
+      const btn = document.createElement('button');
+      btn.setAttribute('type', 'button');
+      btn.className = 'btn-primary settle-claim';
+      btn.textContent = '領取';
+      btn.addEventListener('click', () => void claimSettlementMission(row));
+      wrap.appendChild(btn);
+    }
+    box.appendChild(wrap);
+  }
+  // Achievement unlock prompts with direct claim (shortest path).
+  for (const row of fb.achievements) {
+    const wrap = document.createElement('div');
+    wrap.className = 'list-row settle-achievement';
+    wrap.dataset.achievementId = row.id;
+    const main = document.createElement('div');
+    main.className = 'task-main';
+    const t = document.createElement('div');
+    t.className = 'task-title';
+    t.textContent = '成就解鎖 · ' + row.name;
+    main.appendChild(t);
+    const desc = document.createElement('div');
+    desc.className = 'muted';
+    desc.textContent = '獎勵燈油 ' + row.rewardCoins + (row.claimed ? '（已領取）' : '');
+    main.appendChild(desc);
+    wrap.appendChild(main);
+    if (!row.claimed) {
+      const btn = document.createElement('button');
+      btn.setAttribute('type', 'button');
+      btn.className = 'btn-primary settle-claim';
+      btn.textContent = '領取成就';
+      btn.addEventListener('click', () => void claimAchievement(row.id));
+      wrap.appendChild(btn);
+    }
+    box.appendChild(wrap);
+  }
+  body.appendChild(box);
+}
+
+async function claimSettlementMission(row                  )                {
+  if (row.remote) {
+    const remote = await metaApi('POST', '/api/missions/' + row.id + '/claim', {});
+    if (!remote) { message = '任務領取失敗（後台未回應），獎勵未入帳，稍後在日常頁重試。'; render(); return; }
+    if (remote.wallet) applyWallet(remote.wallet);
+    if (remote.missions?.missions) remoteMissions = remote.missions.missions;
+    saveLocalMeta();
+  } else {
+    const task = DAILY_TASKS.find((t) => t.id === row.id);
+    if (task) await claimTask(task);
+  }
+  if (settlementFeedback) {
+    settlementFeedback.missions = growthMissionRows();
+    settlementFeedback.coinsTo = localMeta.resources.lampOil;
+    settlementFeedback.shardsTo = localMeta.resources.tideShard;
+  }
+  settlementRenderKey = '';
+  renderSettlement();
+  renderShell();
+}
+
+// ---------- one-click restart: same mode, same difficulty, same content ----------
+function startCampaignStage(stageId        )       {
+  const index = CAMPAIGN.findIndex((c) => c.id === stageId);
+  if (index < 0) return;
+  const stage = CAMPAIGN[index];
+  selectedStage = stageId;
+  if (backendReady && token && mode !== 'offline') {
+    void startContent('campaign:' + stageId, '潮汐遠征開始');
+    return;
+  }
+  const cards = stageId === 'c5' || stageId === 'c7' || stageId === 'c8';
+  startOfflineGame(
+    createGame(stage.difficulty, cards ? { cards: true, seed: 500 + index } : {}), stageId);
+  message = '章節節點「' + stage.title + '」開始（離線）。' + stage.brief;
+  say('start');
+  render();
+}
+
+function restartSameGame()       {
+  const spec = lastGameSpec;
+  if (mode === 'online') {
+    if (spectating) { message = '已回到連線大廳，可開房、加入、配對或觀戰。'; render(); }
+    else el('room-create')?.dispatchEvent(new Event('click'));
+    return;
+  }
+  if (spec?.kind === 'content' && spec.content) {
+    void startContent(spec.content, '再來一局');
+    return;
+  }
+  if (spec?.kind === 'offline' && spec.stageId) { startCampaignStage(spec.stageId); return; }
+  if (mode === 'cloud' || spec?.kind === 'cloud') {
+    void (async () => {
+      try {
+        const data = await api('POST', '/api/games', {
+          difficulty: spec?.difficulty || state.difficulty,
+          cards: !!(spec?.cards ?? state.cardsEnabled),
+        });
+        enterMode('cloud');
+        currentStageId = null;
+        bumpCounter('plays');
+        message = '再來一局（雲端，同難度' + (spec?.cards ? '＋判令卡' : '') + '）。';
+        adoptGame(data.game, { silent: true });
+      } catch (err) { message = '建立失敗：' + (err         ).message; render(); }
+    })();
+    return;
+  }
+  // Offline plain game: same difficulty + cards toggle as the finished game,
+  // not whatever the selectors happen to show now.
+  const difficulty = spec?.difficulty || state.difficulty;
+  const cards = spec?.cards ?? state.cardsEnabled;
+  startOfflineGame(createGame(difficulty, cards ? { cards: true, seed: Date.now() % 100000 } : {}));
+  message = '再來一局（同難度' + (cards ? '＋判令卡' : '') + '）。選一顆審判庭棋子移動。';
+  say('start');
+  render();
+}
+
+// ---------- shop: theme + line-pack preview before apply ----------
+                        
+                                                                          
+                                                                 
+ 
+function cosmeticItems(kind                      )                 {
+  if (kind === 'theme') {
+    return THEME_ITEMS.map((t) => {
+      const backend = SHOP_ITEMS.find((i) => i.id === THEME_TO_BACKEND[t.id]);
+      return {
+        kind, id: t.id, backendId: THEME_TO_BACKEND[t.id], name: t.name, desc: t.desc,
+        coins: backend?.price.coins ?? 0, shards: backend?.price.shards ?? 0, swatch: t.swatch,
+      };
+    });
+  }
+  return SHOP_ITEMS.filter((i) => i.kind === 'linePack').map((i) => ({
+    kind, id: i.id, backendId: i.id, name: i.name, desc: i.desc,
+    coins: i.price.coins, shards: i.price.shards,
+  }));
+}
+function cosmeticOwned(item              )          {
+  return item.kind === 'theme'
+    ? localMeta.themesOwned.includes(item.id)
+    : item.id === 'lines-default' || localMeta.cosmeticsOwned.includes(item.id);
+}
+function cosmeticEquipped(item              )          {
+  return item.kind === 'theme' ? settings.theme === item.id : settings.linePack === item.id;
+}
+function priceLabel(item              )         {
+  if (!item.coins && !item.shards) return '免費';
+  return '燈油 ' + item.coins + (item.shards ? ' + 碎片 ' + item.shards : '');
+}
+function cosmeticAffordable(item              )          {
+  return localMeta.resources.lampOil >= item.coins && localMeta.resources.tideShard >= item.shards;
+}
+
+function previewCosmetic(item              )       {
+  previewItem = item;
+  previewThemeId = item.kind === 'theme' ? item.id : null;
+  applyTheme();
+  renderShopPreview();
+  renderShop();
+}
+function cancelPreview()       {
+  previewItem = null;
+  previewThemeId = null;
+  applyTheme();
+  renderShopPreview();
+  renderShop();
+}
+
+function renderShopPreview()       {
+  const host = el('shop-preview');
+  if (!host) return;
+  host.innerHTML = '';
+  const item = previewItem                       ;
+  host.hidden = !item;
+  if (!item) return;
+  const main = document.createElement('div');
+  main.className = 'task-main';
+  const title = document.createElement('div');
+  title.className = 'task-title';
+  title.textContent = '預覽中 · ' + item.name + '（尚未套用）';
+  main.appendChild(title);
+  const desc = document.createElement('div');
+  desc.className = 'muted shop-preview-desc';
+  desc.textContent = item.kind === 'theme'
+    ? '整個介面已暫時切換為此主題，取消預覽即恢復「' + item.name + '」套用前的外觀。' + item.desc
+    : '台詞範例：「' + pickLine('start', 1, item.id) + '」／「' + pickLine('win', 1, item.id)
+      + '」套用後艾麗妮的台詞改用此包。';
+  main.appendChild(desc);
+  host.appendChild(main);
+  const owned = cosmeticOwned(item);
+  const equipped = cosmeticEquipped(item);
+  const apply = document.createElement('button');
+  apply.setAttribute('type', 'button');
+  apply.className = 'btn-primary shop-preview-apply';
+  apply.textContent = equipped ? '使用中' : owned ? '套用預覽' : '兌換並套用 · ' + priceLabel(item);
+  apply.disabled = equipped || (!owned && !cosmeticAffordable(item));
+  if (!owned && !cosmeticAffordable(item)) {
+    const lack = document.createElement('span');
+    lack.className = 'tag';
+    lack.textContent = '資源不足（現有燈油 ' + localMeta.resources.lampOil
+      + '、碎片 ' + localMeta.resources.tideShard + '）';
+    host.appendChild(lack);
+  }
+  apply.addEventListener('click', () => void buyOrEquipCosmetic(item));
+  host.appendChild(apply);
+  const cancel = document.createElement('button');
+  cancel.setAttribute('type', 'button');
+  cancel.className = 'shop-preview-cancel';
+  cancel.textContent = '取消預覽';
+  cancel.addEventListener('click', () => cancelPreview());
+  host.appendChild(cancel);
+}
+
+async function buyOrEquipCosmetic(item              )                {
+  if (!cosmeticOwned(item)) {
+    const remote = await metaApi('POST', '/api/shop/' + item.backendId + '/purchase', {});
+    if (remote?.wallet) applyWallet(remote.wallet);
+    else if (remote?.resources) localMeta.resources = { ...localMeta.resources, ...remote.resources };
+    else if (!metaRemoteOk) {
+      if (!cosmeticAffordable(item)) { renderShopPreview(); return; }
+      localMeta.resources.lampOil -= item.coins;
+      localMeta.resources.tideShard -= item.shards;
+    } else { renderShell(); return; } // backend refused: never grant locally
+    if (item.kind === 'theme') localMeta.themesOwned.push(item.id);
+    else if (!localMeta.cosmeticsOwned.includes(item.id)) localMeta.cosmeticsOwned.push(item.id);
+  }
+  if (item.kind === 'theme') settings.theme = item.id;
+  else settings.linePack = item.id;
+  previewItem = null;
+  previewThemeId = null;
+  saveLocalMeta();
+  saveShellSettings();
+  if (item.kind === 'theme') void metaApi('PUT', '/api/appearance', { theme: item.backendId });
+  else void metaApi('PUT', '/api/appearance', { linePack: item.backendId });
+  applySettingsUI();
+  renderShopPreview();
+  renderShell();
+}
+
+function renderShop()       {
+  renderResourcesInto(el('shop-resources'));
+  for (const [hostId, kind] of [['shop-grid', 'theme'], ['shop-lines-grid', 'linePack']]         ) {
+    const shop = el(hostId);
+    if (!shop) continue;
+    shop.innerHTML = '';
+    for (const item of cosmeticItems(kind)) {
+      const owned = cosmeticOwned(item);
+      const equipped = cosmeticEquipped(item);
+      const previewing = (previewItem                       )?.id === item.id
+        && (previewItem                       )?.kind === item.kind;
+      const box = document.createElement('div');
+      box.className = 'shop-item' + (previewing ? ' previewing' : '');
+      box.dataset.cosmeticId = item.id;
+      if (item.swatch) {
+        const swatch = document.createElement('div');
+        swatch.className = 'theme-swatch';
+        swatch.setAttribute('aria-hidden', 'true');
+        for (const color of item.swatch) {
+          const chip = document.createElement('i');
+          if (chip.style) chip.style.background = color;
+          swatch.appendChild(chip);
+        }
+        box.appendChild(swatch);
+      } else {
+        const sample = document.createElement('div');
+        sample.className = 'line-pack-sample';
+        sample.textContent = '「' + pickLine('start', 1, item.id) + '」';
+        box.appendChild(sample);
+      }
+      const name = document.createElement('div');
+      name.className = 'task-title';
+      name.textContent = item.name + (equipped ? '（使用中）' : previewing ? '（預覽中）' : '');
+      box.appendChild(name);
+      const desc = document.createElement('div');
+      desc.className = 'muted';
+      desc.textContent = item.desc + (owned ? '' : ' · ' + priceLabel(item));
+      box.appendChild(desc);
+      const row = document.createElement('div');
+      row.className = 'controls';
+      const previewBtn = document.createElement('button');
+      previewBtn.setAttribute('type', 'button');
+      previewBtn.className = 'shop-preview-btn';
+      previewBtn.textContent = previewing ? '預覽中' : '預覽';
+      previewBtn.disabled = previewing;
+      previewBtn.addEventListener('click', () => previewCosmetic(item));
+      row.appendChild(previewBtn);
+      const btn = document.createElement('button');
+      btn.setAttribute('type', 'button');
+      btn.className = equipped ? '' : 'btn-primary';
+      btn.textContent = equipped ? '使用中' : owned ? '切換' : '兌換 · ' + priceLabel(item);
+      btn.disabled = equipped || (!owned && !cosmeticAffordable(item));
+      btn.addEventListener('click', () => void buyOrEquipCosmetic(item));
+      row.appendChild(btn);
+      box.appendChild(row);
+      shop.appendChild(box);
+    }
+  }
+  renderShopPreview();
+}
+
+// web/app.ts (thin entry) — concatenation unit of the web bundle (see scripts/build-web.mjs).
+// Modules share one scope in bundle order; this file is not loaded directly
+// (ES modules would fail under file:// CORS), bundle.js is the artifact.
+// Shell wiring + boot sequence; all logic lives in web/modules/*.ts,
+// assembled ahead of this file by scripts/build-web.mjs.
 // ---------- shell wiring ----------
 function wireShell()       {
   if (typeof document.querySelectorAll === 'function') {
     document.querySelectorAll('.nav-btn').forEach((btn) => {
-      btn.addEventListener('click', () => showView((btn               ).dataset.view || 'home'));
+      btn.addEventListener('click', () => {
+        playSound('ui-click');
+        showView((btn               ).dataset.view || 'home');
+      });
     });
   }
   el('home-quick')?.addEventListener('click', () => {
+    playSound('ui-confirm');
     if (mode !== 'offline' || isOver()) {
       startOfflineGame(createGame(difficultyEl.value              ));
       message = '快速對局。選一顆審判庭棋子移動。';
@@ -5388,6 +9076,7 @@ function wireShell()       {
     el(id)?.addEventListener('change', () => {
       const input = el(id)                    ;
       apply(input.checked);
+      playSound('ui-click');
       saveShellSettings();
       applySettingsUI();
       render();
@@ -5414,9 +9103,10 @@ function wireShell()       {
       saveShellSettings();
     });
   };
-  bindRange('set-voice-vol', (v) => { settings.voiceVol = v; });
-  bindRange('set-sfx-vol', (v) => { settings.sfxVol = v; });
-  bindRange('set-music-vol', (v) => { settings.musicVol = v; if (settings.music) setMusic(true); });
+  bindRange('set-master-vol', (v) => { settings.masterVol = v; applyMixerVolumes(); });
+  bindRange('set-voice-vol', (v) => { settings.voiceVol = v; applyMixerVolumes(); });
+  bindRange('set-sfx-vol', (v) => { settings.sfxVol = v; applyMixerVolumes(); });
+  bindRange('set-music-vol', (v) => { settings.musicVol = v; applyMixerVolumes(); if (settings.music) setMusic(true); });
   el('voice-preview')?.addEventListener('click', () => playVoice('login', true));
   // Idle voice: gentle, long cooldown, only during my turn in game view.
   if (typeof window.setInterval === 'function') {

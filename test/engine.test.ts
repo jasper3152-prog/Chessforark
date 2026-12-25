@@ -581,7 +581,7 @@ test('fuzz: seed sweep over difficulties and card mode keeps invariants and repl
       // Invariants after every event.
       assert.ok(s.resources.tribunal >= 0 && s.resources.tribunal <= 5);
       assert.ok(s.resources.seaborn >= 0 && s.resources.seaborn <= 5);
-      assert.ok(s.round >= 1 && s.round <= 37);
+      assert.ok(s.round >= 1 && s.round <= 49);
       const occupied = new Set<string>();
       for (const p of s.pieces) {
         if (!p.alive) continue;

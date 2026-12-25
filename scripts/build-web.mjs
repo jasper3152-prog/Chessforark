@@ -1,12 +1,28 @@
-// Zero-dependency web bundle: strip types from engine + ai + app and concat.
-// The three modules share one scope in the bundle; imports/exports are removed.
+// Zero-dependency web bundle: strip types from engine + content + ai + the
+// web/modules/*.ts concatenation units + the thin web/app.ts entry, in
+// dependency order, into one web/bundle.js. All parts share one scope in
+// the bundle; imports/exports are removed. A single classic script (not ES
+// modules) is deliberate: module scripts are CORS-blocked under file://,
+// while bundle.js + relative styles*.css links keep offline play working.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const parts = ['src/engine.ts', 'src/content.ts', 'src/ai.ts', 'web/app.ts'].map((rel) => {
+// Order matters: engine/content/ai/preview-core -> state -> timeline -> sequencer ->
+// synth -> audio -> online -> board -> game -> backend -> shell -> figures ->
+// preview (DOM) -> tactical-hud -> hud -> growth -> entry (boot). Function declarations
+// hoist across the shared scope; top-level state initializes in this order.
+const parts = [
+  'src/engine.ts', 'src/content.ts', 'src/ai.ts', 'src/preview.ts',
+  'web/modules/state.ts', 'web/modules/timeline.ts', 'web/modules/sequencer.ts',
+  'web/modules/synth.ts', 'web/modules/audio.ts',
+  'web/modules/online.ts', 'web/modules/board.ts', 'web/modules/game.ts',
+  'web/modules/backend.ts', 'web/modules/shell.ts', 'web/modules/figures.ts',
+  'web/modules/preview.ts', 'web/modules/tactical-hud.ts',
+  'web/modules/hud.ts', 'web/modules/growth.ts', 'web/app.ts',
+].map((rel) => {
   const source = readFileSync(join(root, rel), 'utf8');
   const js = stripTypeScriptTypes(source, { mode: 'strip' });
   return js

@@ -87,7 +87,7 @@ export const TUTORIAL = {
     { title: '移動', text: '點選一顆審判庭棋子，再點亮起的格子移動。海水是敵對地板，踏入會受困一回合，但能獲得 1 燈火。', check: 'move' },
     { title: '技能', text: '移動後，任一友軍可以放一次技能（消耗燈火＋冷卻），或結束回合。試著放一次技能。', check: 'skill' },
     { title: '領地與潮汐', text: '吃子、技能與潮汐會一格一格推進領地，推進前會預告。結束回合，觀察海嗣行動。', check: 'endTurn' },
-    { title: '擊破核心', text: '核心有護盾擋第一次攻擊，破盾能得燈火並推進領地。第 20 回合起進入滿潮決戰（入門第 24 回合），護盾消散且無法恢復。自由對弈，擊破深海之心獲勝。', check: 'win' },
+    { title: '擊破核心', text: '核心有護盾擋第一次攻擊，破盾能得燈火並推進領地。第 14 回合起進入滿潮決戰（入門第 18 回合），護盾消散且無法恢復。自由對弈，擊破深海之心獲勝。', check: 'win' },
   ],
 };
 
@@ -157,9 +157,66 @@ export const LINES: Record<string, string[]> = {
   lose: ['這次是海潮贏了。下一次，我們會更堅定。'],
   card: ['判令已下。'],
 };
-export function pickLine(trigger: string, seed: number): string {
-  const lines = LINES[trigger] || LINES.start;
+/** Shop line packs (original lines; missing triggers fall back to default). */
+export const LINE_PACKS: Record<string, Record<string, string[]>> = {
+  'lines-default': LINES,
+  'lines-calm': {
+    start: ['提燈已點上。先看清潮汐，再落子，Doctor。'],
+    capture: ['一格，退回去。'],
+    skill: ['燈火所至，秩序所至。'],
+    trapped: ['受困一回合。呼吸，等待。'],
+    threat: ['核心被盯上了。冷靜應對。'],
+    win: ['滿潮已退。海岸線，守住了。'],
+    lose: ['這次退一步。下一次，我們更堅定。'],
+    card: ['判令已下。'],
+    ireneDown: ['提燈交給你們了。繼續前進。'],
+  },
+  'lines-stern': {
+    start: ['判決開始。海嗣，一步也不許越線。'],
+    capture: ['判決執行。退回深海。'],
+    skill: ['燈火即律法，違者受困。'],
+    trapped: ['受困不是藉口。下一回合，討回來。'],
+    threat: ['警告。核心若失守，判決由我親自執行。'],
+    win: ['滿潮退散。海岸線，無人越界。'],
+    lose: ['這次是海潮贏了。記住這份恥辱，下次討回。'],
+    card: ['判令已下，不容置疑。'],
+    ireneDown: ['我還站得起來。提燈不熄，判決不停。'],
+  },
+  'lines-fulltide': {
+    start: ['滿潮將至，提燈照亮前路。深海，退回深海。'],
+    capture: ['潮水退了一格，判決進了一步。'],
+    skill: ['燈火連成海岸線，滿潮也沖不散。'],
+    trapped: ['海水纏腳，燈火未熄。等我一回合。'],
+    threat: ['滿潮在盯著核心。守住它，Doctor。'],
+    win: ['滿潮已退，海岸線守住了。這是我們的判決。'],
+    lose: ['潮水暫勝。燈還亮著，我們會回來。'],
+    card: ['滿潮判令，已下。'],
+    ireneDown: ['提燈交給你們了。滿潮之前，不要熄燈。'],
+  },
+};
+export function pickLine(trigger: string, seed: number, packId: string = 'lines-default'): string {
+  const pack = LINE_PACKS[packId] || LINES;
+  const lines = pack[trigger] || LINES[trigger] || LINES.start;
   return lines[Math.abs(seed) % lines.length];
+}
+
+/**
+ * Offline finish reward mirroring the backend solo/campaign table
+ * (src/server/games.ts grantFinishRewards) so local settlement feedback
+ * matches what the server would pay. Online/content first-clear rewards
+ * stay server-only.
+ */
+export function localFinishReward(
+  difficulty: Difficulty, outcome: 'win' | 'draw' | 'loss', campaign: boolean,
+): Reward {
+  if (campaign) return outcome === 'win' ? { coins: 40, shards: 2 } : { coins: 5, shards: 0 };
+  if (outcome === 'win') {
+    return {
+      beginner: { coins: 20, shards: 1 }, normal: { coins: 30, shards: 2 },
+      hard: { coins: 45, shards: 3 }, challenge: { coins: 60, shards: 4 },
+    }[difficulty];
+  }
+  return outcome === 'draw' ? { coins: 10, shards: 0 } : { coins: 5, shards: 0 };
 }
 
 // ---- per-side game analysis (achievements / missions, anti-farm) ----

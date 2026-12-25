@@ -22,6 +22,8 @@ let totalSea = 0;
 let totalAiMs = 0;
 let totalTurns = 0;
 let maxAiMs = 0;
+let totalNodes = 0;
+let totalDepth = 0;
 
 for (let g = 0; g < games; g++) {
   let state: GameState = createGame(difficulty, { cards, seed: 1000 + g });
@@ -31,6 +33,8 @@ for (let g = 0; g < games; g++) {
     state = result.state;
     totalAiMs += result.elapsedMs;
     maxAiMs = Math.max(maxAiMs, result.elapsedMs);
+    totalNodes += result.nodes;
+    totalDepth += result.depthReached;
     totalTurns += 1;
   }
   if (state.endReason && state.endReason.includes('裁定')) adjudicated += 1;
@@ -50,7 +54,7 @@ for (let g = 0; g < games; g++) {
 console.log('difficulty=' + difficulty + ' games=' + games + (cards ? ' cards=on' : ''));
 console.log('tribunalWins=' + tribunalWins + ' (' + (100 * tribunalWins / games).toFixed(1) + '%)');
 console.log('seabornWins=' + seabornWins + ' (' + (100 * seabornWins / games).toFixed(1) + '%)');
-console.log('draws=' + draws + ' adjudicated=' + adjudicated);
+console.log('draws=' + draws + ' adjudicated=' + adjudicated + ' (' + (100 * adjudicated / games).toFixed(1) + '%)');
 console.log('avgRounds=' + (totalRounds / games).toFixed(1));
 console.log('avgTrappedPerGame=' + (totalTrapped / games).toFixed(2));
 console.log('avgCapturesPerGame=' + (totalCaptures / games).toFixed(1));
@@ -58,3 +62,5 @@ console.log('avgSkillsPerGame=' + (totalSkills / games).toFixed(1));
 console.log('avgCardsPerGame=' + (totalCards / games).toFixed(1));
 console.log('avgFinalTerritory light=' + (totalLight / games).toFixed(1) + ' sea=' + (totalSea / games).toFixed(1));
 console.log('avgAiMsPerTurn=' + (totalAiMs / Math.max(1, totalTurns)).toFixed(1) + ' maxAiMs=' + maxAiMs);
+console.log('avgNodesPerTurn=' + Math.round(totalNodes / Math.max(1, totalTurns))
+  + ' avgDepthReached=' + (totalDepth / Math.max(1, totalTurns)).toFixed(2));

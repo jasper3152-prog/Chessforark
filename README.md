@@ -1,9 +1,9 @@
-# 審判庭棋局：滿潮判令（Chessforark）
+# 審判庭棋局：滿潮判令（Chessforark）v0.5.0
 
 艾麗妮主題趣味戰棋。審判庭怕海水，海嗣怕燈光；踏進敵對地板受困一回合。
 設計文件見 [docs/審判庭棋局-遊戲架構-v0.2.md](docs/審判庭棋局-遊戲架構-v0.2.md)。
 
-目前進度：美術精緻度提升版（頭像風格 Q 版精緻小人＋程序化地板質感＋立繪/艾麗妮待機與勝利影片＋整體 2.5D 視差＋終端機設計系統＋完整外殼＋原創日文語音＋後台日常系統）。部署延後，待免費雲端機器與網域；語音 mp3 與 web/art 立繪/影片二進位另行交付（不進 git snapshot），缺圖/缺語音時自動 fallback 小人/瀏覽器日語朗讀/字幕。
+目前進度：v0.5.0 階段E（AI Alpha-Beta 深度搜尋＋靜止搜尋＋性格分級、成長閉環結算回饋/商店預覽/同模式再來一局）；此前為美術精緻度提升版（頭像風格 Q 版精緻小人＋程序化地板質感＋立繪/艾麗妮待機與勝利影片＋整體 2.5D 視差＋終端機設計系統＋完整外殼＋原創日文語音＋後台日常系統）。部署延後，待免費雲端機器與網域；語音 mp3 與 web/art 立繪/影片二進位另行交付（不進 git snapshot），缺圖/缺語音時自動 fallback 小人/瀏覽器日語朗讀/字幕。
 
 ## 架構
 
@@ -12,14 +12,15 @@
 | 檔案 | 職責 |
 |---|---|
 | `src/engine.ts` | 純函數規則引擎：移動、技能、地板、受困、領地、勝負、事件溯源重建。無 DOM／網路／隨機 |
-| `src/ai.ts` | 2 層搜尋 AI（自身回合＋對手最佳回應，候選剪枝＋時間上限），難度分級：搜尋寬度/失誤率/積極度 |
+| `src/ai.ts` | 階段E AI：negamax Alpha-Beta＋PVS 根節點＋迭代加深、吃子/破盾 MVV-LVA 著法排序、靜止搜尋（吃子/破盾/升變）、核心壓力/領地/資源/受困/技能冷卻評估；難度＝深度（入門1/普通2/困難3/挑戰4）＋寬度＋性格（侵略/領地/技能型）＋有界軟失誤（不送子），節點預算＋硬時間上限（≤150ms） |
 | `src/content.ts` | 單人內容資料：教學、10 殘局、8 關遠征、每日挑戰、15 成就、原創台詞 |
+| `src/preview.ts` | 零猜測戰術預覽核心（階段D）：引擎純函數試算＋before/after diff，受困/免疫歸因/最終落點/反吃威脅，零 DOM、不改真狀態 |
 | `src/simulate.ts` | AI 對 AI 平衡模擬 CLI |
-| `web/app.ts` + `web/index.html` | 極簡前端：選棋、合法步、移動、技能、結束回合、難度、重開 |
-| `scripts/build-web.mjs` | 零依賴打包：去型別後串接 engine+ai+app 成 `web/bundle.js` |
+| `web/modules/*.ts` + `web/app.ts` + `web/index.html` + `web/styles*.css` | 前端（階段A解耦）：state/sequencer/audio/online/board/game/backend/shell/figures/preview/tactical-hud/hud/growth 模組串接成 bundle，app.ts 為薄入口，樣式分三檔 |
+| `scripts/build-web.mjs` | 零依賴打包：去型別後依序串接 engine+content+ai+preview+web/modules+app 成單一 `web/bundle.js`（file:// 可開） |
 | `scripts/check-web.mjs` | 無頭 DOM 煙霧檢查：載入、點棋、移動、結束回合、AI 回應 |
 | `test/engine.test.ts` | 核心規則測試＋隨機對局 fuzz 不變量＋事件重建一致性 |
-| `src/server.ts` | 後台：HTTP API＋WebSocket＋SQLite，訪客／Google 綁定、雲端存檔、戰績回放、連線房間、計時與重連 |
+| `src/server.ts` + `src/server/*.ts` | 後台（階段A解耦）：server.ts 薄入口，db/auth/games/daily/rooms/http/routes 領域模組經 ctx 註冊（context.ts）；HTTP API＋WebSocket＋SQLite |
 | `src/ws.ts` | 自寫最小 RFC 6455 WebSocket（文字訊息、碎片、ping/pong），零依賴 |
 | `test/server.test.ts` | 後台整合測試：API、WS 雙人對局、非法步拒絕、逾時、重連、重啟恢復、綁定、權限隔離、fuzz |
 | `Dockerfile` / `docker-compose.yml` | 免費雲端部署（ARM／x86 雙架構），資料卷保存 SQLite |
@@ -70,16 +71,18 @@ npm start                # 啟動後台（預設 http://localhost:3000，含前�
 - 獵手嗜血連跳只在吃一般棋子後觸發；攻擊核心（破盾或擊破）不連跳、不需選落點
 - 領地由技能、吃子、潮汐（與燈光交替）一格一格推進，改變前一回合預告
 - 擊破核心獲勝，核心護盾擋第一次攻擊；破盾得 1 資源並把核心腳下地板推向攻擊方一格
-- 滿潮決戰：第 20 回合起（入門第 24 回合）雙方核心護盾消散且無法恢復（技能／判令卡皆失效），終局以擊破核心分勝負
+- 滿潮決戰：第 14 回合起（入門第 18 回合，階段E提前以降低裁定比例）雙方核心護盾消散且無法恢復（技能／判令卡皆失效），終局以擊破核心分勝負
 - 保留易位與升變（騎士／審判官／燈塔守衛），取消吃過路兵
 - 讓子難度：入門（海嗣少獵手＋幼體、決戰較晚）、普通（少獵手）、困難（完整）、挑戰（完整＋潮力 3、AI 更積極）
 - 核心技能（文件第 4 節候選）＋固定個人特性（勇敢／迅捷／敏銳／守護）
 - 敵人意圖只預告主要威脅（核心或艾麗妮將被吃）
+- 戰術 HUD：雙方資源槽（燈火/潮力圖示格＋數字）、領地拉鋸條（燈光/石板/海水比例＋交界標記）、回合與移動/技能階段指示、滿潮倒數警示、核心護盾狀態；關鍵字（燈火/受困/護盾/滿潮等）可點開規則氣泡
+- 零猜測戰術預覽：懸停/聚焦/點選落點或技能目標，先以引擎純函數試算再下令——是否受困、被勇敢/守護/結陣抵消的原因、推/拉/交換後最終落點（幽靈棋子＋箭頭）、落點反吃威脅與攻擊來源，全部即時標在棋盤與預覽面板；觸控改為點選預覽→確認執行，預覽不改變真狀態
 
 ## 已知簡化
 
 - 升變選擇器（騎/審/燈）與獵手連跳介面已補齊
-- 潮母召喚上限 10 兵；艾麗妮被擊敗損失 2 燈火但不立即敗北；36 回合拖局依領地＋子力裁定（滿潮決戰後多數對局以擊破核心結束，裁定僅為保底）
+- 潮母召喚上限 10 兵；艾麗妮被擊敗損失 2 燈火但不立即敗北；48 回合拖局依領地＋子力裁定（滿潮決戰後多數對局以擊破核心結束，裁定僅為保底）
 - 踏入敵對地板得 1 資源（風險收益），受困頻率由約 0.9 提升至約 2.8 次／場
 - 判令卡模式已實作（獨立開關、預設關）
 
@@ -143,6 +146,21 @@ npm start                # 啟動後台（預設 http://localhost:3000，含前�
 | 挑戰 | 33.0% | 20.5 | 2.31 | 9.0 | 12.0% |
 
 裁定全難度 <15%，勝率梯度單調。技能/場下降是 AI 拒絕淨負技能的正確行為；真人試玩後若技能存在感太低，調 AI 估值而非回復 bug。
+
+第五輪（階段E AI 深度升級後，每難度 100 場，審判庭為 depth3 參考對手）：Alpha-Beta＋PVS＋
+靜止搜尋＋性格權重取代隨機送子後， competent 防守使裁定一度升至 20–36%；以核心區協同評估、
+落入敵方核心區的著法排序保留、重複局面懲罰、滿潮決戰提前至第 14 回合（入門 18）與
+裁定上限延至 48 回合壓回。深度梯度入門 1／普通 3（窄寬度＋少量軟失誤）／困難 3（寬）／挑戰 4。
+
+| 難度 | 審判庭勝率 | 裁定比例 | 平均回合 | 受困/場 | 技能/場 | 平均 AI ms | 最大 AI ms |
+|---|---|---|---|---|---|---|---|
+| 入門 | 92.0% | 11.0% | 27.2 | 6.10 | 12.6 | 16.4 | 144 |
+| 普通 | 59.0% | 10.0% | 25.6 | 3.55 | 11.8 | 20.2 | 140 |
+| 困難 | 39.0% | 6.0% | 22.9 | 3.74 | 12.0 | 25.6 | 105 |
+| 挑戰 | 27.0% | 8.0% | 24.3 | 4.49 | 13.3 | 45.0 | 167 |
+
+勝率梯度單調、裁定全難度 <15%、平均 AI 每步 <100ms。最大單步偶超 profile 截止
+（根節點生成與重複局面重播在截止檢查外），截止為軟上限＋節點預算雙保險，實機低階裝置需再驗。
 
 ## 後台與連線（階段 3–5＋修復與日常系統）
 
@@ -250,7 +268,7 @@ docker compose up -d
 - 連線對局固定完整陣容（hard）、房主執審判庭；快速配對、Elo 排名、觀戰、聊天已實作。
 - 每回合 90 秒為整回合時限（移動＋技能共用）；斷線暫停步時、只跑 120 秒寬限（見上「時鐘優先序」），
   寬限不跨後台重啟，重啟依 deadline／暫停剩餘時間恢復、已過期者結算逾時。
-- 日常系統前端尚未接（後台 API 已完成並有測試）；簽到不發貨幣，貨幣／材料僅遊玩取得。
+- 日常系統前端已接（階段E成長閉環）；簽到不發貨幣，貨幣／材料僅遊玩取得。
 - 單一程序＋SQLite，適合免費機與小規模玩家；規模成長再換 PostgreSQL 與多程序。
 - 快速配對為單機佇列（依排名分接近優先），玩家少時需 AI 補位選項。
 
@@ -283,12 +301,75 @@ docker compose up -d
   設定可調特效強度（關/低/高）。
 - **日常系統**：錢包帳本、每日／每週任務、簽到、成就領獎、商店（主題＋台詞包，純外觀）、
   外觀雲端保存、遠征星級與圖鑑進度，皆後台驗證防作弊（見上「日常系統」表）。
+- **成長閉環（階段E）**：結算畫面即時回饋——任務推進動畫（開局快照→結算進度條）、
+  貨幣入帳數字跳動、遠征星級與新星獎勵、成就解鎖提示與直接領取；商店主題/台詞包
+  先預覽（主題暫時套用整個介面、台詞包顯示範例）再套用/兌換，取消即恢復；「再來一局」
+  同模式同難度同內容一鍵重開、遠征勝利直接挑戰下一節點。後台日常經濟 API 為準，
+  同步失敗顯示本機紀錄、不假裝同步；離線獎勵鏡像後台數值表並標示本機紀錄。
 - **API 新增**：`GET /api/content|progress|achievements|stats|leaderboard|wallet|missions|checkin|shop|appearance|campaign|codex`、
   `POST /api/missions/:id/claim`、`POST /api/achievements/:id/claim`、`POST /api/checkin`、
   `POST /api/shop/:id/purchase`、`PUT /api/appearance`、
   `POST/GET/DELETE /api/matchmaking`、`GET /api/rooms/:code/spectate`、`POST /api/rooms/:code/leave`、
   `POST /api/games/:id/undo`；WebSocket 新增 `joinSpectate`/`leaveRoom`/`chat`/`emote`；
   建局可帶 `content: "puzzle:p01|campaign:c1|daily:YYYY-MM-DD|tutorial:tutorial"` 或 `cards: true`。
+
+## 音效與動態 BGM（階段C Audio Engine）
+
+- **合成音效**：`web/modules/synth.ts` 以資料表註冊多層物理質感配方
+  （石板 thump、滑行摩擦、劍刃金屬泛音、提燈玻璃與火焰、破盾玻璃碎裂、
+  吃子衝擊、受困水泡/光牢、審判庭鐘聲燈火 vs 海嗣水壓氣泡、潮汐浪聲、
+  滿潮低鳴、終端機機械 UI、勝利/敗北鐘聲結算），零音檔、零依賴。
+  新增音效只需 `registerSfx` 加一列，不改播放核心（開閉原則）。
+- **真實音檔自動替換**：把檔案放進 `web/sfx/`（命名見下表）即優先播放，
+  `.mp3` 優先於 `.ogg`；缺檔自動用合成。探測在背景分批進行
+  （開啟音效時預探、首次播放時補探），不阻塞、不報錯；首次播放若檔案
+  尚未探測完成會先以合成出聲，之後改播檔案。`file://` 離線亦可。
+- **四軌混音**：主音量／音效／音樂／語音（設定頁），WebAudio 軌經
+  DynamicsCompressor 壓限防爆音；語音軌（`web/voice/*.mp3`，26 句）以
+  主音量×語音音量套用，缺檔降級 speechSynthesis→字幕不變。
+- **Voice ducking**：語音播放期間 BGM 自動降至 60%（-40%），結束平滑回復。
+- **動態 BGM**（預設關、音量克制）：主畫面稀疏提燈氛圍 → 對戰開局偵察
+  （海浪＋提燈＋稀疏鐘聲）→ 中盤交火（第 8 回合起，或損失 ≥6 子/任一
+  核心破盾提前，節奏脈衝層加入）→ 滿潮決戰（第 14 回合，入門 18 回合，
+  張力低鳴＋密集脈衝）→ 結算（勝/敗不同氛圍）；階段間約 2.7 秒交叉淡化。
+- **演出對齊**：音效 cue 由 `web/modules/timeline.ts` 的 `SEQ_AUDIO_CUES`
+  資料表推導，對齊 sequencer 相位（起手 anticipation／滑行 glide／
+  命中頓幀 impact／波紋 settle），每步去重只播一次；跳過演出不補播；
+  特效關閉時音效仍獨立可控（命中/波紋照播）。
+
+| 音效名 | 真實音檔路徑 | 合成配方 |
+|---|---|---|
+| `select` | `web/sfx/select.mp3` 或 `.ogg` | 選棋：提燈玻璃輕觸 |
+| `ui-click` | `web/sfx/ui-click.mp3` 或 `.ogg` | UI 點擊：終端機機械鍵 |
+| `ui-confirm` | `web/sfx/ui-confirm.mp3` 或 `.ogg` | UI 確認：機械鍵＋終端機雙音 |
+| `error` | `web/sfx/error.mp3` 或 `.ogg` | 錯誤：終端機低鳴拒絕 |
+| `end` | `web/sfx/end.mp3` 或 `.ogg` | 結束回合：機械開關落下 |
+| `slide` | `web/sfx/slide.mp3` 或 `.ogg` | 棋子滑行：石面摩擦 |
+| `land` | `web/sfx/land.mp3` 或 `.ogg` | 石板落子：低頻 thump＋石共鳴 |
+| `move` | `web/sfx/move.mp3` 或 `.ogg` | 移動（直呼相容）：滑行＋落子 |
+| `blade` | `web/sfx/blade.mp3` 或 `.ogg` | 劍刃揮擊：破風＋金屬共鳴 |
+| `capture` | `web/sfx/capture.mp3` 或 `.ogg` | 吃子衝擊：重擊＋刃鳴＋碎屑 |
+| `corehit` | `web/sfx/corehit.mp3` 或 `.ogg` | 核心擊破：巨震＋玻璃＋低鳴 |
+| `shieldbreak` | `web/sfx/shieldbreak.mp3` 或 `.ogg` | 破盾：玻璃碎裂（噪聲＋高頻碎片） |
+| `lantern` | `web/sfx/lantern.mp3` 或 `.ogg` | 提燈：玻璃輕響＋火焰氣息 |
+| `pressure` | `web/sfx/pressure.mp3` 或 `.ogg` | 海嗣起手：水壓湧動＋氣泡 |
+| `skill-tribunal` | `web/sfx/skill-tribunal.mp3` 或 `.ogg` | 審判庭技能：鐘聲＋燈火 |
+| `skill-seaborn` | `web/sfx/skill-seaborn.mp3` 或 `.ogg` | 海嗣技能：水壓＋氣泡湧升 |
+| `card` | `web/sfx/card.mp3` 或 `.ogg` | 判令卡：紙面翻動＋終端機確認 |
+| `trapped-sea` | `web/sfx/trapped-sea.mp3` 或 `.ogg` | 受困（海水）：吞沒＋氣泡下沉 |
+| `trapped-light` | `web/sfx/trapped-light.mp3` 或 `.ogg` | 受困（燈光）：光牢嗡鳴＋玻璃 |
+| `tide` | `web/sfx/tide.mp3` 或 `.ogg` | 潮汐推進：浪聲湧上＋泡沫 |
+| `fulltide` | `web/sfx/fulltide.mp3` 或 `.ogg` | 滿潮決戰：低鳴＋遠鐘＋浪湧 |
+| `territory` | `web/sfx/territory.mp3` 或 `.ogg` | 領地波紋：水面漣漪/燈火擴散 |
+| `promotion` | `web/sfx/promotion.mp3` 或 `.ogg` | 升變：鐘聲上揚＋火焰 |
+| `summon` | `web/sfx/summon.mp3` 或 `.ogg` | 召喚：湧現＋泛音 |
+| `rescue` | `web/sfx/rescue.mp3` 或 `.ogg` | 解除受困/護盾恢復：燈火重燃 |
+| `win` | `web/sfx/win.mp3` 或 `.ogg` | 勝利結算：鐘聲琶音＋提燈 |
+| `lose` | `web/sfx/lose.mp3` 或 `.ogg` | 敗北結算：沉鐘＋海潮吞沒 |
+
+別名：`skill` 依陣營解析為 `skill-tribunal`/`skill-seaborn`，
+`trapped` 依受困方解析為 `trapped-sea`（審判庭踏海水）/
+`trapped-light`（海嗣踏燈光），故只需準備上表檔案。
 
 ## 下一階段
 

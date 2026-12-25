@@ -95,7 +95,7 @@ export interface SkillAction {
 
 export const RULES_VERSION = '0.3.0'; // 0.3: 滿潮決戰 + shield-break rewards
 export const RESOURCE_CAP = 5;
-export const MAX_ROUNDS = 36;
+export const MAX_ROUNDS = 48; // stage E: competent defence needs more rounds to convert a core hunt before adjudication
 export const SUMMON_PAWN_CAP = 10;
 /** Data-driven balance knobs (rollback = edit here). */
 export const BALANCE = {
@@ -112,9 +112,9 @@ export const BALANCE = {
    * cannot be restored (skill or card), so drag games end by core kill
    * instead of adjudication. Set > MAX_ROUNDS to disable.
    */
-  lateGameRound: 20,
+  lateGameRound: 14, // stage E: competent AI defence dragged games to adjudication (28-40%); earlier shield dissolve converts to core kills
   /** Beginner gets a later 滿潮決戰: more breathing room, adjudication already rare. */
-  beginnerLateGameRound: 24,
+  beginnerLateGameRound: 18,
 };
 
 /** Round at which 滿潮決戰 starts for a difficulty. */
@@ -340,13 +340,22 @@ function baseMove(piece: Piece, toX: number, toY: number, captureId: string | nu
 export function legalMoves(state: GameState, side: Side = state.turn): Move[] {
   if (state.phase === 'over' || state.winner) return [];
   const moves: Move[] = [];
+  // Occupancy index: identical results to pieceAt() scans, O(1) per square
+  // (AI search generates moves at every node; semantics/order unchanged).
+  const occupancy = new Map<number, Piece>();
+  const byId = new Map<string, Piece>();
+  for (const q of state.pieces) {
+    byId.set(q.id, q);
+    if (q.alive) occupancy.set(q.y * 8 + q.x, q);
+  }
+  const at = (x: number, y: number): Piece | null => occupancy.get(y * 8 + x) || null;
   for (const piece of state.pieces) {
     if (!piece.alive || piece.side !== side) continue;
     if (side === state.turn && isTrapped(state, piece)) continue;
     if (side !== state.turn && willBeTrapped(state, piece)) continue;
     const addStep = (x: number, y: number): boolean => {
       if (!inBoard(x, y)) return false;
-      const target = pieceAt(state, x, y);
+      const target = at(x, y);
       if (target && target.side === side) return false;
       moves.push(baseMove(piece, x, y, target ? target.id : null));
       return !target;
@@ -376,9 +385,9 @@ export function legalMoves(state: GameState, side: Side = state.turn): Move[] {
           moves.push(baseMove(piece, x, y, captureId));
         }
       };
-      if (inBoard(piece.x, piece.y + dir) && !pieceAt(state, piece.x, piece.y + dir)) {
+      if (inBoard(piece.x, piece.y + dir) && !at(piece.x, piece.y + dir)) {
         pushPawn(piece.x, piece.y + dir, null);
-        if (piece.y === startY && !piece.hasMoved && !pieceAt(state, piece.x, piece.y + dir * 2)) {
+        if (piece.y === startY && !piece.hasMoved && !at(piece.x, piece.y + dir * 2)) {
           moves.push(baseMove(piece, piece.x, piece.y + dir * 2, null));
         }
       }
@@ -386,7 +395,7 @@ export function legalMoves(state: GameState, side: Side = state.turn): Move[] {
         const x = piece.x + dx;
         const y = piece.y + dir;
         if (!inBoard(x, y)) continue;
-        const target = pieceAt(state, x, y);
+        const target = at(x, y);
         if (target && target.side !== side) pushPawn(x, y, target.id);
       }
     } else if (piece.type === 'knight') {
@@ -399,14 +408,14 @@ export function legalMoves(state: GameState, side: Side = state.turn): Move[] {
         // square needs to be chosen for either.
         const captures = moves.filter((m) => {
           if (m.pieceId !== piece.id || !m.captureId) return false;
-          const victim = getPiece(state, m.captureId);
+          const victim = byId.get(m.captureId);
           return !!victim && victim.type !== 'king';
         });
         for (const cap of captures) {
           for (const [dx, dy] of KING_DELTAS) {
             const x = cap.toX + dx;
             const y = cap.toY + dy;
-            if (!inBoard(x, y) || pieceAt(state, x, y)) continue;
+            if (!inBoard(x, y) || at(x, y)) continue;
             if (x === piece.x && y === piece.y) continue;
             const variant = { ...cap, extraToX: x, extraToY: y };
             moves.push(variant);
@@ -427,10 +436,10 @@ export function legalMoves(state: GameState, side: Side = state.turn): Move[] {
         const homeY = side === 'tribunal' ? 7 : 0;
         if (piece.x === 4 && piece.y === homeY) {
           const tryCastle = (rookX: number, kingToX: number, between: number[], kind: 'king' | 'queen'): void => {
-            const rook = pieceAt(state, rookX, homeY);
+            const rook = at(rookX, homeY);
             if (!rook || rook.type !== 'rook' || rook.side !== side || rook.hasMoved) return;
             if (isTrapped(state, rook)) return;
-            if (between.some((x) => pieceAt(state, x, homeY))) return;
+            if (between.some((x) => at(x, homeY))) return;
             const m = baseMove(piece, kingToX, homeY, null);
             m.castle = kind;
             moves.push(m);
@@ -647,11 +656,13 @@ export function pushPiece(state: GameState, piece: Piece, dx: number, dy: number
 
 function lineTargets(state: GameState, piece: Piece, dirs: number[][], enemyOnly: boolean): Piece[] {
   const out: Piece[] = [];
+  const occupancy = new Map<number, Piece>();
+  for (const q of state.pieces) if (q.alive) occupancy.set(q.y * 8 + q.x, q);
   for (const [dx, dy] of dirs) {
     let x = piece.x + dx;
     let y = piece.y + dy;
     while (inBoard(x, y)) {
-      const target = pieceAt(state, x, y);
+      const target = occupancy.get(y * 8 + x) || null;
       if (target) {
         if (!enemyOnly || target.side !== piece.side) out.push(target);
         break;
@@ -666,6 +677,14 @@ export function legalSkills(state: GameState): SkillAction[] {
   if (state.phase !== 'skill' || state.winner) return [];
   const side = state.turn;
   const actions: SkillAction[] = [];
+  const occupancy = new Map<number, Piece>();
+  let seabornPawns = 0;
+  for (const q of state.pieces) {
+    if (!q.alive) continue;
+    occupancy.set(q.y * 8 + q.x, q);
+    if (q.side === 'seaborn' && q.type === 'pawn') seabornPawns++;
+  }
+  const at = (x: number, y: number): Piece | null => occupancy.get(y * 8 + x) || null;
   for (const piece of state.pieces) {
     if (!piece.alive || piece.side !== side) continue;
     if (isTrapped(state, piece) || piece.cooldown > 0) continue;
@@ -701,7 +720,7 @@ export function legalSkills(state: GameState): SkillAction[] {
         if (other.side !== side) {
           const px = other.x + Math.sign(other.x - piece.x);
           const py = other.y + Math.sign(other.y - piece.y);
-          if (inBoard(px, py) && !pieceAt(state, px, py)) add(other.id, null, null, '艾麗妮手炮擊退 ' + PIECE_NAMES.seaborn[other.type]);
+          if (inBoard(px, py) && !at(px, py)) add(other.id, null, null, '艾麗妮手炮擊退 ' + PIECE_NAMES.seaborn[other.type]);
         } else {
           add(other.id, null, null, '艾麗妮與 ' + PIECE_NAMES[side][other.type] + ' 交換位置');
         }
@@ -719,12 +738,12 @@ export function legalSkills(state: GameState): SkillAction[] {
     } else if (side === 'seaborn' && piece.type === 'knight') {
       for (const [dx, dy] of KING_DELTAS) {
         const x = piece.x + dx; const y = piece.y + dy;
-        if (inBoard(x, y) && !pieceAt(state, x, y)) add(null, x, y, name + '嗜血連跳至 ' + x + ',' + y);
+        if (inBoard(x, y) && !at(x, y)) add(null, x, y, name + '嗜血連跳至 ' + x + ',' + y);
       }
     } else if (side === 'seaborn' && piece.type === 'bishop') {
       for (const target of lineTargets(state, piece, BISHOP_DIRS, false)) {
         const y = target.y - 1;
-        if (inBoard(target.x, y) && !pieceAt(state, target.x, y)) {
+        if (inBoard(target.x, y) && !at(target.x, y)) {
           add(target.id, null, null, name + '深海牽引 ' + PIECE_NAMES[target.side][target.type]);
         }
       }
@@ -734,15 +753,15 @@ export function legalSkills(state: GameState): SkillAction[] {
         if (Math.abs(enemy.x - piece.x) > 1 || Math.abs(enemy.y - piece.y) > 1) continue;
         const px = enemy.x + Math.sign(enemy.x - piece.x);
         const py = enemy.y + Math.sign(enemy.y - piece.y);
-        if (inBoard(px, py) && !pieceAt(state, px, py)) add(enemy.id, null, null, name + '潮汐衝擊 ' + PIECE_NAMES.tribunal[enemy.type]);
+        if (inBoard(px, py) && !at(px, py)) add(enemy.id, null, null, name + '潮汐衝擊 ' + PIECE_NAMES.tribunal[enemy.type]);
       }
     } else if (side === 'seaborn' && piece.type === 'queen') {
       for (const [dx, dy] of KING_DELTAS) {
         const x = piece.x + dx; const y = piece.y + dy;
         if (!inBoard(x, y)) continue;
         // Never summon a pawn on its last rank (y=7): it could never move.
-        if (!pieceAt(state, x, y) && state.terrain[y][x] === 'sea' && y !== 7 &&
-          state.pieces.filter((p) => p.alive && p.side === 'seaborn' && p.type === 'pawn').length < SUMMON_PAWN_CAP)
+        if (!at(x, y) && state.terrain[y][x] === 'sea' && y !== 7 &&
+          seabornPawns < SUMMON_PAWN_CAP)
           add(null, x, y, '潮母漲潮產卵於 ' + x + ',' + y);
         else if (state.terrain[y][x] !== 'sea') add(null, x, y, '潮母漲潮擴張 ' + x + ',' + y);
       }
