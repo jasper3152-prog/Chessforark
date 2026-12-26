@@ -21,7 +21,8 @@ const parts = [
   'web/modules/online.ts', 'web/modules/board.ts', 'web/modules/game.ts',
   'web/modules/backend.ts', 'web/modules/shell.ts', 'web/modules/figures.ts',
   'web/modules/preview.ts', 'web/modules/tactical-hud.ts',
-  'web/modules/hud.ts', 'web/modules/growth.ts', 'web/modules/review-share.ts', 'web/modules/roguelite-ui.ts', 'web/modules/controls.ts', 'web/app.ts',
+  'web/modules/hud.ts', 'web/modules/growth.ts', 'web/modules/review-share.ts', 'web/modules/roguelite-ui.ts', 'web/modules/controls.ts',
+  'web/modules/sprites.ts', 'web/modules/mobile-battle.ts', 'web/app.ts',
 ].map((rel) => {
   const source = readFileSync(join(root, rel), 'utf8');
   const js = stripTypeScriptTypes(source, { mode: 'strip' });

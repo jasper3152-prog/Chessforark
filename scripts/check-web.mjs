@@ -83,7 +83,7 @@ class El {
 const indexHtml = readFileSync(join(root, 'web/index.html'), 'utf8');
 // Stage A structure: logic in web/modules/*.ts + thin web/app.ts entry,
 // styles in web/styles*.css. Assertions scan the same total source as before.
-const appTs = ['state', 'timeline', 'sequencer', 'presentation', 'synth', 'audio', 'online', 'board', 'game', 'backend', 'shell', 'figures', 'preview', 'tactical-hud', 'hud', 'growth', 'review-share', 'roguelite-ui', 'controls']
+const appTs = ['state', 'timeline', 'sequencer', 'presentation', 'synth', 'audio', 'online', 'board', 'game', 'backend', 'shell', 'figures', 'preview', 'tactical-hud', 'hud', 'growth', 'review-share', 'roguelite-ui', 'controls', 'sprites', 'mobile-battle']
   .map((m) => readFileSync(join(root, 'web/modules/' + m + '.ts'), 'utf8')).join('\n')
   + '\n' + readFileSync(join(root, 'web/app.ts'), 'utf8')
   + '\n' + readFileSync(join(root, 'src/preview.ts'), 'utf8')
@@ -119,7 +119,7 @@ for (const id of ['board', 'status', 'skills', 'log', 'difficulty', 'restart', '
   'set-voice', 'set-subtitle', 'set-master-vol', 'set-voice-vol', 'set-sfx-vol', 'set-music', 'set-music-vol',
   'set-view25', 'set-ambience', 'set-reduced', 'ambience', 'selected-art', 'fx-canvas', 'fx-screen', 'set-fx-level',
   'online-lobby', 'online-status', 'online-matchbar', 'room-copy', 'room-reconnect',
-  'seq-overlay', 'seq-controls', 'seq-skip', 'seq-speed', 'trail-layer', 'cutin-layer', 'late-layer', 'set-cutin', 'tactical-hud', 'tactical-preview',
+  'seq-overlay', 'seq-controls', 'seq-skip', 'seq-speed', 'trail-layer', 'cutin-layer', 'late-layer', 'set-cutin', 'tactical-hud', 'tactical-preview', 'sprite-preview', 'mobile-battle',
   'thumb-bar', 'thumb-confirm', 'thumb-end', 'thumb-skill', 'thumb-card', 'shortcut-hints', 'set-auto-end', 'set-auto-end2']) {
   if (!byId[id]) throw new Error('index.html missing required id: ' + id);
 }
@@ -443,6 +443,54 @@ byId['view-toggle'].click();
 if (!board.className.includes('view-2d')) throw new Error('view toggle should switch to 2D');
 byId['view-toggle'].click();
 if (!board.className.includes('view-25')) throw new Error('view toggle should switch back to 2.5D');
+// ---------- oblique 2.5D camera + billboard + chibi/sprite ----------
+for (const needle of ['--board-tilt:48deg', '--board-roll:-12deg', '--board-scale:.72',
+  '--board-perspective:820px', 'perspective:820px',
+  'rotateX(var(--board-tilt)) rotateZ(var(--board-roll))',
+  '--billboard:rotateZ(calc(var(--board-roll) * -1)) rotateX(calc(var(--board-tilt) * -1))',
+  '#board.view-25 .piece{transform:var(--billboard)',
+  '#board.view-25::before', '#board.view-25::after', 'rotateX(-90deg)', 'rotateY(90deg)',
+  'translateZ(5px)', 'translateZ(-5px)', '--piece-w:122%', 'aspect-ratio:100/118',
+  'transform-origin:50% 92%', '.seq-stage.seq-25{transform:var(--board-transform)}',
+  '#trail-layer.trail-25{transform:var(--board-transform)}',
+  '#late-layer.late-25{transform:var(--board-transform)}',
+  '.seq-stage.seq-25 .seq-ghost-inner{transform:var(--billboard)',
+  '#board.view-2d{--board-tilt:0deg']) {
+  if (!pageSource.includes(needle)) throw new Error('oblique 2.5D CSS missing: ' + needle);
+}
+for (const needle of ['ctlBoardGeometry', 'ctlInverseBoardPoint', 'ctlProjectBoardPoint',
+  'buildUnitFigure', 'ensureSprite', 'spriteManifest', 'art/sprites/manifest.json',
+  '-idle.webp', '-attack.webp', 'renderSpritePreview', 'skill-ready-ring',
+  'fig-hair-strand', 'fig-coat-tail', 'fig-antenna', 'fig-gill', 'viewBox: \'0 0 100 118\'']) {
+  if (!appTs.includes(needle)) throw new Error('2.5D/sprite structure missing: ' + needle);
+}
+for (const needle of ['sprite-play', 'steps(var(--frames,1))', 'skill-ring-pulse',
+  'fig-hit-flash', 'strand-sway', 'antenna-bob', '.unit-figure.sprite-on .fig{visibility:hidden}']) {
+  if (!pageSource.includes(needle)) throw new Error('sprite/figure CSS missing: ' + needle);
+}
+// Row occlusion: front-row pieces carry a larger z-index than back rows,
+// and every piece is a unit-figure (SVG fallback + sprite sheet slot).
+const rowZ = (r) => {
+  const cell = board.children[r * 8 + 4];
+  const piece = walk(cell).find((n) => hasClass(n, 'piece'));
+  return piece ? Number(piece.style.zIndex) : null;
+};
+if (!(rowZ(7) > rowZ(0))) throw new Error('piece z-index must grow toward front rows: ' + rowZ(0) + ' vs ' + rowZ(7));
+for (const piece of walk(board).filter((n) => hasClass(n, 'piece'))) {
+  if (!walk(piece).some((n) => hasClass(n, 'unit-figure'))) throw new Error('piece missing unit-figure');
+  if (!walk(piece).some((n) => hasClass(n, 'sprite-sheet'))) throw new Error('piece missing sprite sheet slot');
+  if (piece.dataset.row === undefined) throw new Error('piece missing display row');
+}
+// Settings preview: 12 oblique tiles, animation mode switch re-renders.
+const previewTiles = walk(byId['sprite-preview']).filter((n) => hasClass(n, 'sprite-preview-tile'));
+if (previewTiles.length !== 12) throw new Error('sprite preview should show 12 units, got ' + previewTiles.length);
+const attackBtn = walk(byId['sprite-preview']).find((n) => n.dataset && n.dataset.previewAnim === 'attack');
+if (!attackBtn) throw new Error('sprite preview attack mode button missing');
+attackBtn.click();
+const previewGrid = walk(byId['sprite-preview']).find((n) => hasClass(n, 'sprite-preview-grid'));
+if (!previewGrid || previewGrid.dataset.previewAnim !== 'attack') throw new Error('sprite preview should switch to attack');
+if (!walk(byId['sprite-preview']).some((n) => hasClass(n, 'anim-attack'))) throw new Error('preview pieces should play attack');
+console.log('oblique ok: 48/-12 camera vars, billboard inverse order, row z-index, platform faces, sprite dual-track + 12-unit preview verified');
 if (!byId['draw-decline'].hidden) throw new Error('draw-decline should start hidden');
 // Online lobby renders both faction nameplates even before backend connection.
 const lobby = walk(byId['online-lobby']);
@@ -738,6 +786,38 @@ const pointer = (type, cell, clientX, clientY) => {
 board.getBoundingClientRect = () => ({ left: 0, top: 0, width: 640, height: 640 });
 if (byId['set-auto-end'].checked !== false || byId['set-auto-end2'].checked !== false) { throw new Error('auto-end-turn must default off'); }
 if (byId['thumb-confirm'].disabled !== true || byId['thumb-end'].disabled !== true) { throw new Error('thumb bar should start disabled in move phase'); }
+// Inverse oblique hit mapping: with computed-style geometry stubbed to
+// the real camera vars, dragging to the *projected* centre of a8 must
+// highlight a8 (a linear rect mapping would land on a different cell).
+{
+  const vars = { '--board-tilt': '48deg', '--board-roll': '-12deg', '--board-scale': '.72',
+    '--board-shift-x': '-5.2%', '--board-shift-y': '-6%', '--board-perspective': '820px' };
+  sandbox.getComputedStyle = () => ({ getPropertyValue: (n) => vars[n] || '' });
+  board.offsetWidth = 640; board.offsetLeft = 14; board.offsetTop = 14;
+  byId['board-wrap'].getBoundingClientRect = () => ({ left: 0, top: 0, width: 668, height: 668 });
+  const project = (col, row) => {
+    const size = 640, cell = size / 8, cx = 14 + size / 2, cy = 14 + size / 2;
+    const tilt = 48 * Math.PI / 180, roll = -12 * Math.PI / 180, scale = 0.72;
+    const u = (col - 4) * cell, v = (row - 4) * cell;
+    const x1 = u * Math.cos(roll) - v * Math.sin(roll);
+    const y1 = u * Math.sin(roll) + v * Math.cos(roll);
+    const qx = cx - 0.052 * size + scale * x1;
+    const qy = cy - 0.06 * size + scale * y1 * Math.cos(tilt);
+    const mag = 820 / (820 - scale * y1 * Math.sin(tilt));
+    return [cx + (qx - cx) * mag, cy + (qy - cy) * mag];
+  };
+  const [sx, sy] = project(4.5, 6.5); // e2 pawn centre, projected
+  const [tx, ty] = project(0.5, 0.5); // a8 centre, projected
+  pointer('pointerdown', cellAtXY(4, 6), sx, sy);
+  pointer('pointermove', cellAtXY(4, 6), tx, ty);
+  if (!cellAtXY(0, 0).classList.contains('drag-over-illegal')) {
+    throw new Error('inverse mapping: projected a8 should highlight a8');
+  }
+  pointer('pointerup', cellAtXY(0, 0), tx, ty);
+  sandbox.getComputedStyle = undefined;
+  board.offsetWidth = 0;
+  console.log('geometry ok: inverse oblique transform maps projected points to exact cells');
+}
 // Drag to an illegal square: ghost follows, piece bounces back, selection kept.
 pointer('pointerdown', cellAtXY(4, 6), 360, 520);
 pointer('pointermove', cellAtXY(4, 6), 40, 40);
@@ -808,6 +888,100 @@ for (const needle of ['#thumb-bar', '.drag-ghost', '.drag-source', '.cell.drag-o
 }
 if (!indexHtml.includes('id="shortcut-hints"') || !indexHtml.includes('Space 確認')) throw new Error('shortcut hints missing');
 console.log('controls ok: drag-drop + ghost confirm + shortcuts + thumb bar + auto-end guard verified');
+// ---------- mobile battle shell: capsule / radial / info / FAB flow ----------
+for (const needle of ['@media (max-width:768px), (pointer:coarse) and (max-width:1024px)',
+  'height:100dvh; overflow:hidden', '.mobile-capsule', '.mobile-radial-btn',
+  'width:56px; height:56px', '.mobile-info-card', 'font-size:19px',
+  '.mobile-end-fab', 'width:72px; height:72px', '.mobile-cards-fab',
+  'env(safe-area-inset-bottom)']) {
+  if (!pageSource.includes(needle)) throw new Error('mobile battle CSS missing: ' + needle);
+}
+for (const needle of ['isMobileBattle', 'mobileOnCell', 'renderMobileBattle',
+  'mobileRadial', 'mobileInfoCard', 'mobileSkillPieceId', '威脅範圍', '選擇目標施放']) {
+  if (!appTs.includes(needle)) throw new Error('mobile battle structure missing: ' + needle);
+}
+{
+  sandbox.window.matchMedia = (q) => ({ matches: q.includes('768px'), addEventListener: () => {} });
+  sandbox.window.innerWidth = 390;
+  sandbox.window.innerHeight = 844;
+  const mHost = byId['mobile-battle'];
+  const mFind = (cls) => walk(mHost).find((n) => hasClass(n, cls));
+  const mAll = (cls) => walk(mHost).filter((n) => hasClass(n, cls));
+  byId.restart.click();
+  if (mHost.dataset.state !== 'on') throw new Error('mobile battle shell should activate at 390px');
+  const capsule = mFind('mobile-capsule');
+  if (!capsule || !capsule.textContent.includes('第1回合') || !capsule.textContent.includes('燈火')) {
+    throw new Error('mobile capsule missing round/resources: ' + (capsule && capsule.textContent));
+  }
+  const endFab0 = mFind('mobile-end-fab');
+  if (!endFab0 || endFab0.disabled !== true) throw new Error('end-turn FAB should be disabled in move phase');
+  // Corner radial fans inward (bottom-left rook).
+  cellAtXY(0, 7).click();
+  const cornerRadial = mFind('mobile-radial');
+  if (!cornerRadial || cornerRadial.dataset.fan !== 'bottom-left') {
+    throw new Error('corner radial should fan inward, got ' + (cornerRadial && cornerRadial.dataset.fan));
+  }
+  if (mAll('mobile-radial-btn').length !== 3) throw new Error('radial should offer skill/info/cancel');
+  mFind('radial-cancel').click();
+  if (mFind('mobile-radial')) throw new Error('radial cancel should close the menu');
+  // Enemy tap opens the large-type info card with threat range; close works.
+  cellAtXY(4, 1).click();
+  const enemyCard = mFind('mobile-info-card');
+  if (!enemyCard || enemyCard.dataset.infoKind !== 'enemy' || !enemyCard.textContent.includes('威脅範圍')) {
+    throw new Error('enemy info card missing threat range');
+  }
+  mFind('mobile-info-close').click();
+  if (mFind('mobile-info-card')) throw new Error('info card close should dismiss');
+  // Move pawn, then skill phase: glowing casters, radial -> info -> target -> cast.
+  cellAtXY(4, 6).click();
+  if (!mFind('mobile-radial')) throw new Error('own piece tap should open radial');
+  cellAtXY(4, 4).click();
+  cellAtXY(4, 4).click(); // ghost-confirm executes
+  if (!byId.status.textContent.includes('技能')) throw new Error('mobile move should reach skill phase');
+  const readyCell = board.children.find((c) => walk(c).some((n) => hasClass(n, 'skill-ready')));
+  if (!readyCell) throw new Error('skill phase should glow castable pieces');
+  if (!walk(readyCell).some((n) => hasClass(n, 'skill-ready-ring'))) throw new Error('skill-ready ring missing');
+  if (!walk(readyCell).some((n) => hasClass(n, 'skill-ready-badge'))) throw new Error('skill-ready badge missing');
+  const endFab = mFind('mobile-end-fab');
+  if (!endFab || endFab.disabled || !hasClass(endFab, 'skill-phase')) {
+    throw new Error('end-turn FAB should enable with gold ring in skill phase');
+  }
+  readyCell.click();
+  if (!mFind('mobile-radial')) throw new Error('caster tap should open radial in skill phase');
+  mFind('radial-skill').click();
+  const skillCard = mFind('mobile-info-card');
+  if (!skillCard || skillCard.dataset.infoKind !== 'skill' || !skillCard.textContent.includes('冷卻')) {
+    throw new Error('skill info card missing cost/cooldown');
+  }
+  mFind('radial-skill').click(); // same icon toggles the card closed
+  if (mFind('mobile-info-card')) throw new Error('re-tapping skill icon should close info card');
+  mFind('radial-skill').click();
+  mFind('mobile-info-primary').click(); // 選擇目標施放
+  const targetCell = board.children.find((c) => c.classList.contains('mobile-skill-target'));
+  if (!targetCell) throw new Error('legal skill targets should highlight after choosing cast');
+  targetCell.click();
+  if (mFind('mobile-info-card') || mFind('mobile-radial')) throw new Error('cast should auto-close radial/info');
+  if (!byId.status.textContent.includes('你的回合')) throw new Error('skill cast should end turn and AI responds');
+  // End-turn FAB single-thumb flow + verdict-card FAB.
+  byId['cards-toggle'].checked = true;
+  byId.restart.click();
+  cellAtXY(4, 6).click();
+  cellAtXY(4, 4).click();
+  cellAtXY(4, 4).click();
+  if (!mFind('mobile-cards-fab')) throw new Error('verdict-card FAB should appear when cards are playable');
+  mFind('mobile-cards-fab').click();
+  if (!mFind('mobile-info-card') || mFind('mobile-info-card').dataset.infoKind !== 'cards') {
+    throw new Error('verdict-card FAB should expand the card sheet');
+  }
+  mFind('mobile-info-close').click();
+  mFind('mobile-end-fab').click();
+  if (!byId.status.textContent.includes('你的回合')) throw new Error('end-turn FAB should end turn and AI responds');
+  byId['cards-toggle'].checked = false;
+  sandbox.window.matchMedia = undefined;
+  byId.restart.click();
+  if (mHost.dataset.state !== 'off') throw new Error('mobile shell should deactivate on desktop');
+  console.log('mobile ok: capsule HUD, inward radial, info cards, skill glow/target/cast, card + end-turn FABs verified at 390x844 stub');
+}
 // ---------- Phase 4 演出補齊：軌跡常駐/cut-in/滿潮決戰/浮動字涵蓋 ----------
 for (const needle of ['trailObservePlan', 'trailFadeOut', 'renderTrailLayer', 'cutinShow', 'cutinMode', 'lateShow',
   'presObservePlan', 'presOnMid', 'presOnImpact', 'presOnSkip', 'presReset', 'lateShownKey', 'lateShields',

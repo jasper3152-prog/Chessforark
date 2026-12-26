@@ -3777,8 +3777,17 @@ function spawnBoardFx(kind        , side        , skill        , cellX        , 
   const by = (board               ).offsetTop || 14;
   const dispX = flipped ? 7 - cellX : cellX;
   const dispY = flipped ? 7 - cellY : cellY;
-  const cx = bx + (dispX + 0.5) * bw / 8;
-  const cy = by + (dispY + 0.5) * bw / 8 * (settings.view25 ? 0.86 : 1);
+  // Particles live on the wrap canvas: project the tile centre through
+  // the oblique camera so bursts land on the visible tile.
+  let cx = bx + (dispX + 0.5) * bw / 8;
+  let cy = by + (dispY + 0.5) * bw / 8;
+  const geom = typeof ctlBoardGeometry === 'function' ? ctlBoardGeometry() : null;
+  if (geom && wrap) {
+    const wr = (wrap               ).getBoundingClientRect();
+    const p = ctlProjectBoardPoint(dispX + 0.5, dispY + 0.5, geom);
+    cx = p.x - wr.left;
+    cy = p.y - wr.top - bw / 16; // burst at the figure's feet, not tile centre
+  }
   const base = kind === 'capture' || kind === 'shieldbreak' || kind === 'corehit' ? 86
     : kind === 'skill' || kind === 'card' || kind === 'promotion' ? 78
     : kind === 'tide' || kind === 'trapped' ? 58 : 34;
@@ -4105,7 +4114,8 @@ function seqGhostEl(g                                             , cls        )
   ghost.setAttribute('aria-hidden', 'true');
   const inner = document.createElement('span');
   inner.className = 'seq-ghost-inner';
-  inner.appendChild(buildFigure(g.side, g.type, g.trait));
+  inner.appendChild(buildUnitFigure(g.side, g.type, g.trait,
+    cls.includes('victim') ? 'hit' : 'move'));
   const plate = document.createElement('span');
   plate.className = 'nameplate';
   plate.textContent = SYMBOLS[g.side + '-' + g.type] || '';
@@ -4114,10 +4124,14 @@ function seqGhostEl(g                                             , cls        )
   return ghost;
 }
 function seqPlace(elx             , x        , y        , cell        )       {
-  elx.style.width = Math.round(cell * 0.94) + 'px';
-  elx.style.height = Math.round(cell * 0.94) + 'px';
-  elx.style.transform = 'translate(' + Math.round((seqDisp(x) + 0.03) * cell) + 'px,' +
-    Math.round((seqDisp(y) + 0.03) * cell) + 'px)';
+  // Same footprint as a board piece: 122% wide, 144% tall, feet on the
+  // tile's bottom edge, front rows above back rows.
+  elx.style.width = Math.round(cell * 1.22) + 'px';
+  elx.style.height = Math.round(cell * 1.44) + 'px';
+  elx.style.zIndex = String(10 + seqDisp(y));
+  elx.dataset.row = String(seqDisp(y));
+  elx.style.transform = 'translate(' + Math.round((seqDisp(x) - 0.11) * cell) + 'px,' +
+    Math.round((seqDisp(y) - 0.44) * cell) + 'px)';
 }
                     
                                    
@@ -4216,8 +4230,15 @@ function seqAnimateGlides(view          , ms        , gen        )       {
       const [x, y] = pos(glide, t);
       const lift = Math.sin(Math.PI * Math.min(1, t)) * cell * 0.38;
       const scale = 1 + Math.sin(Math.PI * Math.min(1, t)) * 0.1;
-      ghost.style.transform = 'translate(' + Math.round((seqDisp(x) + 0.03) * cell) + 'px,' +
-        Math.round((seqDisp(y) + 0.03) * cell - lift) + 'px) scale(' + scale.toFixed(3) + ')';
+      // Face the travel direction; occlusion follows the display row.
+      const dx = (glide.toX - glide.fromX) * (flipped ? -1 : 1);
+      if (dx !== 0) {
+        ghost.classList.toggle('face-left', dx < 0);
+        ghost.classList.toggle('face-right', dx > 0);
+      }
+      ghost.style.zIndex = String(10 + Math.round(seqDisp(y)));
+      ghost.style.transform = 'translate(' + Math.round((seqDisp(x) - 0.11) * cell) + 'px,' +
+        Math.round((seqDisp(y) - 0.44) * cell - lift) + 'px) scale(' + scale.toFixed(3) + ')';
     }
   };
   if (typeof window.requestAnimationFrame !== 'function' || ms <= 0) { draw(1); return; }
@@ -6058,6 +6079,20 @@ function render()       {
     addPreview(previewSkill.targetPieceId, previewSkill.targetX, previewSkill.targetY);
   }
   if (previewCard && myTurn() && state.phase === 'skill') addPreview(previewCard.targetPieceId, previewCard.targetX, previewCard.targetY);
+  // Skill-ready glow + mobile target highlight share one legalSkills pass.
+  const skillReadyIds = new Set        ();
+  const mobileTargets = new Set        ();
+  if (myTurn() && state.phase === 'skill' && !spectating) {
+    for (const a of legalSkills(state)) {
+      skillReadyIds.add(a.pieceId);
+      if (typeof mobileSkillPieceId !== 'undefined' && mobileSkillPieceId === a.pieceId) {
+        const tp = a.targetPieceId ? getPiece(state, a.targetPieceId) : null;
+        const tx = a.targetX !== null ? a.targetX : tp ? tp.x : null;
+        const ty = a.targetY !== null ? a.targetY : tp ? tp.y : null;
+        if (tx !== null && ty !== null) mobileTargets.add(tx + ',' + ty);
+      }
+    }
+  }
   boardEl.className = (settings.view25 && !settings.reduced ? 'view-25' : 'view-2d') +
     (settings.anim && !settings.reduced ? ' anim' : '') +
     (isOver() && effectiveWinner() ? (effectiveWinner() === mySide ? ' over-win' : ' over-lose') : '');
@@ -6123,6 +6158,7 @@ function render()       {
       if (piece && piece.id === selected) cell.classList.add('selected');
       if (piece && piece.id === commandPieceId) cell.classList.add('command-focus');
       if (previewCells.has(x + ',' + y)) cell.classList.add('skill-preview-range');
+      if (mobileTargets.has(x + ',' + y)) cell.classList.add('mobile-skill-target');
       if (previewFocusCell === x + ',' + y) cell.classList.add('skill-preview-target');
       if (lastTo && lastTo.x === x && lastTo.y === y) cell.classList.add('last-to');
       if (showFx && lastFx && lastFx.x === x && lastFx.y === y) {
@@ -6168,21 +6204,38 @@ function render()       {
           ? (piece.side === effectiveWinner() ? 'anim-victory' : 'anim-down')
           : trapped ? 'anim-trapped'
           : showFx && fxPieceId === piece.id && fxState ? 'anim-' + fxState : 'anim-idle';
+        const skillReady = skillReadyIds.has(piece.id);
         span.className = 'piece ' + piece.side + ' p-' + piece.type + ' ' + animState +
           (piece.side === 'tribunal' && piece.type === 'queen' ? ' irene' : '') +
           (trapped ? ' trapped' : '') +
+          (skillReady ? ' skill-ready' : '') +
           ((piece.side === 'seaborn') !== flipped ? ' face-left' : ' face-right');
         span.setAttribute('aria-hidden', 'true');
         span.dataset.pieceId = piece.id;
         span.dataset.animState = animState;
+        span.dataset.row = String(r);
+        // Billboard occlusion: front display rows paint over back rows.
+        if (span.style) span.style.zIndex = String(10 + r);
         if (span.style && typeof span.style.setProperty === 'function') {
           let h = 0; for (const ch of piece.id) h = (h * 31 + ch.charCodeAt(0)) % 260;
           span.style.setProperty('--phase', '-' + (h / 100) + 's');
         }
         const figWrap = document.createElement('span');
         figWrap.className = 'fig-wrap';
-        figWrap.appendChild(buildFigure(piece.side, piece.type, piece.trait));
+        figWrap.appendChild(buildUnitFigure(piece.side, piece.type, piece.trait,
+          animState.replace('anim-', '')));
         span.appendChild(figWrap);
+        if (skillReady) {
+          const ring = document.createElement('span');
+          ring.className = 'skill-ready-ring';
+          ring.setAttribute('aria-hidden', 'true');
+          span.appendChild(ring);
+          const skillBadge = document.createElement('span');
+          skillBadge.className = 'skill-ready-badge';
+          skillBadge.setAttribute('aria-hidden', 'true');
+          skillBadge.textContent = '技';
+          span.appendChild(skillBadge);
+        }
         const plate = document.createElement('span');
         plate.className = 'nameplate';
         plate.textContent = SYMBOLS[piece.side + '-' + piece.type];
@@ -6252,6 +6305,7 @@ function render()       {
   if (declineBtn) declineBtn.hidden = !(mode === 'online' && drawOfferBy && drawOfferBy !== myUserId);
   renderSettlement();
   renderThumbBar();
+  renderMobileBattle();
   applyPreviewOverlay(activeTacticalPreview());
   renderPreviewPanel(activeTacticalPreview());
   renderOnlineLobby();
@@ -6312,6 +6366,7 @@ function skillIconSvg(side      , type        )         {
 
 function castWithCharge(kind                  , actorId               , event           , label        )       {
   if (casting || pendingSubmit) return;
+  if (typeof mobileResetAfterCast === 'function') mobileResetAfterCast();
   trailFadeOut(); // Phase 4 己方施放技能/判令卡，軌跡淡出
   const actor = actorId ? getPiece(state, actorId) : null;
   message = (kind === 'skill' ? '技能蓄力：' : '判令卡：') + label;
@@ -6713,6 +6768,7 @@ function renderCards()       {
 // cell input, AI turns, submit/adopt game state.
 function onCell(x        , y        )       {
   if (pendingSubmit) { pendingFocus = false; message = '上一步還在同步中，稍候。'; render(); return; }
+  if (typeof isMobileBattle === 'function' && isMobileBattle() && mobileOnCell(x, y)) return;
   if (myTurn() && state.phase === 'skill' && !spectating) {
     // Board skill/card targets mirror the panel: first click previews the
     // zero-guess outcome on the board, second click confirms the cast.
@@ -7969,11 +8025,16 @@ function startOfflineGame(next           , stageId                = null)       
 // web/modules/figures.ts — concatenation unit of the web bundle (see scripts/build-web.mjs).
 // Modules share one scope in bundle order; this file is not loaded directly
 // (ES modules would fail under file:// CORS), bundle.js is the artifact.
-// chibi figure SVG, portrait art, parallax.
+// Chibi figure SVG (2.3-head, layered), portrait art, parallax.
 // ---------- original chibi mini figures (avatar style language) ----------
-// Style: big head / small body, thick outline, soft cel shading. Tribunal =
-// black-white uniform + small lantern; Seaborn = teal shell + glow organs.
-// Same definition serves board pieces and enlarged file-page figures.
+// 2.2-2.5 head proportions on a 100x118 stage: oversized head, watery
+// eyes with timed blink, cel-shaded gradients, layered hair / cape /
+// sleeves / weapons (Tribunal) and fins / tentacles / glow organs
+// (Seaborn). Every layer is transform/opacity animated with per-piece
+// phase offsets; the same definition serves board pieces (122% of the
+// cell, head above the tile), file-page figures and the sprite preview.
+// Irene (tribunal queen) matches the avatar: silver long ponytail,
+// black feather ornament, waist lantern, rapier + hand cannon.
 let figSeq = 0;
 const ART_PATHS                         = {
   'tribunal-pawn': 'art/watchman.webp',
@@ -8007,40 +8068,43 @@ function traitBadge(g     , trait        , side      )       {
   const bg = side === 'tribunal' ? '#F5F5F2' : '#0E323C';
   const fg = side === 'tribunal' ? '#1B1B1B' : '#9FD8DE';
   const badge = s('g', { class: 'fig-trait trait-' + trait });
-  s('circle', { cx: '84', cy: '16', r: '9', fill: bg, stroke: '#111111', 'stroke-width': '2.4' }, badge);
-  if (trait === 'swift') s('path', { d: 'M78 12 L84 16 L78 20 M84 12 L90 16 L84 20', fill: 'none', stroke: fg, 'stroke-width': '2.2', 'stroke-linecap': 'round' }, badge);
-  else if (trait === 'keen') { s('path', { d: 'M77 16 Q84 10 91 16 Q84 22 77 16 Z', fill: 'none', stroke: fg, 'stroke-width': '2' }, badge); s('circle', { cx: '84', cy: '16', r: '2.2', fill: fg }, badge); }
-  else if (trait === 'guardian') s('path', { d: 'M84 9 L90 12 L89 19 Q84 23 79 19 L78 12 Z', fill: 'none', stroke: fg, 'stroke-width': '2.2' }, badge);
-  else s('polygon', { points: '84,9 90,16 84,23 78,16', fill: '#F2C14E', stroke: '#111111', 'stroke-width': '1.6' }, badge);
+  s('circle', { cx: '86', cy: '17', r: '10', fill: bg, stroke: '#111111', 'stroke-width': '2.4' }, badge);
+  if (trait === 'swift') s('path', { d: 'M80 13 L86 17 L80 21 M86 13 L92 17 L86 21', fill: 'none', stroke: fg, 'stroke-width': '2.2', 'stroke-linecap': 'round' }, badge);
+  else if (trait === 'keen') { s('path', { d: 'M79 17 Q86 11 93 17 Q86 23 79 17 Z', fill: 'none', stroke: fg, 'stroke-width': '2' }, badge); s('circle', { cx: '86', cy: '17', r: '2.2', fill: fg }, badge); }
+  else if (trait === 'guardian') s('path', { d: 'M86 10 L92 13 L91 20 Q86 24 81 20 L80 13 Z', fill: 'none', stroke: fg, 'stroke-width': '2.2' }, badge);
+  else s('polygon', { points: '86,10 92,17 86,24 80,17', fill: '#F2C14E', stroke: '#111111', 'stroke-width': '1.6' }, badge);
 }
 function buildFigure(side      , type        , trait = 'brave', detail = false)      {
   const uid = 'fg' + (++figSeq);
-  const svg = svgEl('svg', { viewBox: '0 0 100 100', class: 'fig' + (detail ? ' fig-detail' : ''), 'aria-hidden': 'true', 'data-figure': side + '-' + type, 'data-trait': trait });
+  const svg = svgEl('svg', { viewBox: '0 0 100 118', class: 'fig' + (detail ? ' fig-detail' : ''), 'aria-hidden': 'true', 'data-figure': side + '-' + type, 'data-trait': trait });
   const defs = svgEl('defs', {}, svg);
   const grad = (id        , stops                    , radial = false)       => {
     const gr = svgEl(radial ? 'radialGradient' : 'linearGradient',
-      radial ? { id: uid + id, cx: '38%', cy: '30%', r: '80%' } : { id: uid + id, x1: '0', y1: '0', x2: '1', y2: '1' }, defs);
+      radial ? { id: uid + id, cx: '38%', cy: '30%', r: '82%' } : { id: uid + id, x1: '0', y1: '0', x2: '1', y2: '1' }, defs);
     for (const [off, col] of stops) svgEl('stop', { offset: off, 'stop-color': col }, gr);
   };
-  grad('coat', [['0', '#4A4A46'], ['55%', '#2B2B2B'], ['100%', '#171717']]);
-  grad('cloth', [['0', '#FFFFFF'], ['100%', '#CFCFC8']]);
-  grad('skin', [['0', '#FFE7C9'], ['100%', '#E4B98F']], true);
-  grad('sea', [['0', '#57B7C4'], ['55%', '#2E7F8F'], ['100%', '#164E5E']]);
-  grad('shell', [['0', '#6E8B93'], ['100%', '#2C454D']]);
+  grad('coat', [['0', '#55554F'], ['52%', '#2E2E2C'], ['100%', '#161616']]);
+  grad('cloth', [['0', '#FFFFFF'], ['70%', '#EDEDE6'], ['100%', '#C9C9C0']]);
+  grad('skin', [['0', '#FFF0DA'], ['62%', '#FFE0BC'], ['100%', '#E8B98A']], true);
+  grad('silver', [['0', '#F4F7FA'], ['55%', '#D8DCE2'], ['100%', '#9AA3AE']]);
+  grad('sea', [['0', '#6FC7D2'], ['52%', '#2E8A9A'], ['100%', '#164E5E']]);
+  grad('seaDark', [['0', '#2E7F8F'], ['100%', '#0E323C']]);
+  grad('shell', [['0', '#8AA5AD'], ['55%', '#4E6B74'], ['100%', '#24383F']]);
   grad('glow', [['0', '#FFF6D8'], ['55%', '#F2C14E'], ['100%', 'rgba(242,193,78,0)']], true);
   grad('core', [['0', '#EAFBFC'], ['55%', '#7FD4F2'], ['100%', '#1E6E7E']], true);
-  // Ground shadow scales with the breathing body (CSS), base plate is shape-coded.
-  svgEl('ellipse', { cx: '50', cy: '93', rx: '31', ry: '6.5', class: 'fig-shadow' }, svg);
+  grad('iris', [['0', '#7FB8A4'], ['100%', '#23483C']], true);
+  // Elliptical contact shadow; breathes opposite the body (CSS).
+  svgEl('ellipse', { cx: '50', cy: '112', rx: '34', ry: '6', class: 'fig-shadow' }, svg);
   const s = figPainter(svg);
   if (side === 'tribunal') {
-    s('polygon', { points: '22,83 78,83 87,91 78,99 22,99 13,91', fill: '#1B1B1B', stroke: '#F5F5F2', 'stroke-width': '2.6', 'stroke-linejoin': 'round' });
-    s('polygon', { points: '27,86 73,86 79,91 73,96 27,96 21,91', fill: 'none', stroke: '#4A4A46', 'stroke-width': '1.4' });
-    s('rect', { x: '41', y: '89', width: '18', height: '3.4', fill: '#F2C14E' });
-    for (const x of [28, 72]) s('circle', { cx: String(x), cy: '91', r: '1.7', fill: '#B8B8B2' });
+    s('polygon', { points: '20,102 80,102 90,110 80,117 20,117 10,110', fill: '#1B1B1B', stroke: '#F5F5F2', 'stroke-width': '2.6', 'stroke-linejoin': 'round' });
+    s('polygon', { points: '26,105 74,105 81,110 74,114 26,114 19,110', fill: 'none', stroke: '#4A4A46', 'stroke-width': '1.4' });
+    s('rect', { x: '40', y: '108.4', width: '20', height: '3.4', fill: '#F2C14E' });
+    for (const x of [27, 73]) s('circle', { cx: String(x), cy: '110', r: '1.7', fill: '#B8B8B2' });
   } else {
-    s('path', { d: 'M14 90 Q26 81 38 90 T62 90 T88 90 L84 98 Q50 104 18 98 Z', fill: '#0E323C', stroke: '#9FD8DE', 'stroke-width': '2.6', 'stroke-dasharray': '5 3', 'stroke-linejoin': 'round' });
-    s('path', { d: 'M24 93 Q34 88 44 93 T66 93', fill: 'none', stroke: '#57B7C4', 'stroke-width': '1.6' });
-    for (const x of [30, 50, 70]) s('circle', { cx: String(x), cy: '95', r: '1.6', fill: '#D9F4F1' });
+    s('path', { d: 'M12 109 Q25 100 38 109 T64 109 T90 109 L85 116 Q50 121 16 116 Z', fill: '#0E323C', stroke: '#9FD8DE', 'stroke-width': '2.6', 'stroke-dasharray': '5 3', 'stroke-linejoin': 'round' });
+    s('path', { d: 'M22 112 Q33 107 44 112 T68 112', fill: 'none', stroke: '#57B7C4', 'stroke-width': '1.6' });
+    for (const x of [30, 50, 70]) s('circle', { cx: String(x), cy: '114', r: '1.6', fill: '#D9F4F1' });
   }
   const body = svgEl('g', { class: 'fig-body' }, svg);
   if (side === 'tribunal') buildTribunalFigure(body, type, uid, detail);
@@ -8053,237 +8117,302 @@ function buildTribunalFigure(g     , type        , uid        , detail         )
   const queen = type === 'queen';
   const coat = 'url(#' + uid + 'coat)';
   const cloth = 'url(#' + uid + 'cloth)';
+  const silver = 'url(#' + uid + 'silver)';
   const ink = '#141414';
-  // Cape / cloak back layer (sways as its own layer).
-  const cape = s('g', { class: 'fig-cape' });
-  s('path', { d: queen || type === 'king'
-    ? 'M34 50 Q22 72 26 90 L40 86 Q36 66 40 52 Z M66 50 Q78 72 74 90 L60 86 Q64 66 60 52 Z'
-    : 'M36 52 Q28 72 31 88 L42 85 Q39 66 42 54 Z', fill: '#1F1F1F', stroke: ink, 'stroke-width': '2.4', 'stroke-linejoin': 'round' }, cape);
-  // Boots + legs.
-  s('path', { d: 'M40 82 L39 92 L47 92 L47 82 Z M53 82 L53 92 L61 92 L60 82 Z', fill: '#232323', stroke: ink, 'stroke-width': '2.2' });
-  s('path', { d: 'M38 90 L48 90 L48 94 L36 94 Z M52 90 L62 90 L64 94 L52 94 Z', fill: '#111111', stroke: ink, 'stroke-width': '1.8' });
-  // Coat: layered skirt, side shade, lapels, buttons, belt.
-  s('path', { d: 'M33 88 L38 50 Q50 43 62 50 L67 88 Q58 92 50 88 Q42 92 33 88 Z', fill: coat, stroke: ink, 'stroke-width': '2.8', 'stroke-linejoin': 'round' });
-  s('path', { d: 'M50 46 L62 50 L67 88 Q58 92 50 88 Z', fill: 'rgba(0,0,0,.28)' });
-  s('path', { d: 'M42 48 L50 58 L58 48 L55 66 L45 66 Z', fill: cloth, stroke: ink, 'stroke-width': '2' });
-  s('path', { d: 'M42 48 L50 58 L45 66 M58 48 L50 58 L55 66', fill: 'none', stroke: '#8A8A84', 'stroke-width': '1.4' });
-  s('path', { d: 'M50 66 L50 87', stroke: queen ? '#F2C14E' : '#F5F5F2', 'stroke-width': '2.2' });
-  for (const y of [70, 76, 82]) s('circle', { cx: '46.5', cy: String(y), r: '1.5', fill: '#F2C14E', stroke: ink, 'stroke-width': '.8' });
-  s('rect', { x: '37', y: '66', width: '26', height: '5.5', fill: '#171717', stroke: ink, 'stroke-width': '1.8' });
-  s('rect', { x: '46', y: '66.8', width: '8', height: '4', fill: 'none', stroke: '#F2C14E', 'stroke-width': '1.8' });
-  s('path', { d: 'M38 84 Q50 88 62 84', fill: 'none', stroke: '#F2C14E', 'stroke-width': '1.6', 'stroke-dasharray': '3 2.4' });
-  // Arms (sleeves + hands), weapon arm gets its own micro-motion layer.
-  s('path', { d: 'M39 53 Q30 60 29 70 L36 73 Q38 63 43 57 Z', fill: coat, stroke: ink, 'stroke-width': '2.4' });
-  s('circle', { cx: '31', cy: '72', r: '4', fill: 'url(#' + uid + 'skin)', stroke: ink, 'stroke-width': '2' });
-  const armR = s('g', { class: 'fig-weapon' });
-  s('path', { d: 'M61 53 Q70 60 71 70 L64 73 Q62 63 57 57 Z', fill: coat, stroke: ink, 'stroke-width': '2.4' }, armR);
-  s('circle', { cx: '69', cy: '72', r: '4', fill: 'url(#' + uid + 'skin)', stroke: ink, 'stroke-width': '2' }, armR);
-  // Head: big-head chibi, cel shade, ears, expressive face.
-  s('circle', { cx: '35', cy: '39', r: '4.5', fill: 'url(#' + uid + 'skin)', stroke: ink, 'stroke-width': '2' });
-  s('circle', { cx: '65', cy: '39', r: '4.5', fill: 'url(#' + uid + 'skin)', stroke: ink, 'stroke-width': '2' });
-  s('ellipse', { cx: '50', cy: '37', rx: '17', ry: '16', fill: 'url(#' + uid + 'skin)', stroke: ink, 'stroke-width': '2.8' });
-  s('path', { d: 'M58 23 Q68 32 64 46 Q60 52 54 53 Q62 40 58 23 Z', fill: 'rgba(190,130,80,.20)' });
-  const brow = (d        , cls        )       => { s('path', { d, class: 'fig-brow ' + cls, fill: 'none', stroke: '#2B2B2B', 'stroke-width': '2.2', 'stroke-linecap': 'round' }); };
-  brow('M40 34 Q44 32 47 34', 'fig-brow-l'); brow('M53 34 Q56 32 60 34', 'fig-brow-r');
-  for (const cx of [44, 56]) {
-    const eye = s('g', { class: 'fig-eye' });
-    s('ellipse', { cx: String(cx), cy: '39', rx: '3.1', ry: '4', fill: '#FFFFFF', stroke: ink, 'stroke-width': '1.6' }, eye);
-    s('circle', { cx: String(cx), cy: '39.6', r: '2.1', fill: queen ? '#3E6E5E' : '#2B2B2B' }, eye);
-    s('circle', { cx: String(cx + 0.8), cy: '38.2', r: '.85', fill: '#FFFFFF' }, eye);
-    s('circle', { cx: String(cx - 0.7), cy: '40.8', r: '.45', fill: 'rgba(255,255,255,.82)' }, eye);
-    s('path', { d: 'M' + (cx - 3.4) + ' 36.4 Q' + cx + ' 34.4 ' + (cx + 3.4) + ' 36.4', fill: 'none', stroke: ink, 'stroke-width': '2', 'stroke-linecap': 'round' }, eye);
+  // Back hair mass (queen/king/bishop) behind cape so strands read layered.
+  if (queen) {
+    const back = s('g', { class: 'fig-hair fig-hair-back' });
+    s('path', { d: 'M64 20 Q88 34 86 68 Q84 94 70 104 Q78 66 62 40 Z', fill: silver, stroke: ink, 'stroke-width': '2.6', 'stroke-linejoin': 'round' }, back);
+    s('path', { d: 'M70 36 Q82 54 78 84 M66 46 Q76 64 72 92', fill: 'none', stroke: '#9AA3AE', 'stroke-width': '1.9', 'stroke-linecap': 'round' }, back);
+    s('path', { d: 'M30 34 Q24 66 30 92 L40 88 Q36 60 38 40 Z', fill: silver, stroke: ink, 'stroke-width': '2.4', 'stroke-linejoin': 'round' }, back);
   }
-  s('path', { d: 'M50 41 L49 45 Q50 46 51.4 45.4', fill: 'none', stroke: '#C98F5F', 'stroke-width': '1.5', 'stroke-linecap': 'round' });
-  s('path', { d: 'M46 48.5 Q50 50.5 54 48.5', class: 'fig-mouth', fill: 'none', stroke: '#8A4B3A', 'stroke-width': '2', 'stroke-linecap': 'round' });
-  s('path', { d: 'M45.5 48 Q50 53 54.5 48 Q50 50 45.5 48 Z', class: 'fig-mouth-happy', fill: '#8A4B3A', stroke: ink, 'stroke-width': '1.2' });
-  s('ellipse', { cx: '39', cy: '46', rx: '3.6', ry: '2', fill: 'rgba(232,150,130,.45)' });
-  s('ellipse', { cx: '61', cy: '46', rx: '3.6', ry: '2', fill: 'rgba(232,150,130,.45)' });
+  // Cape with two coat tails that sway independently.
+  const cape = s('g', { class: 'fig-cape' });
+  s('path', { d: 'M34 56 Q20 80 24 104 L38 100 Q34 76 40 58 Z', fill: '#1F1F1F', stroke: ink, 'stroke-width': '2.4', 'stroke-linejoin': 'round' }, cape);
+  if (queen || type === 'king' || type === 'bishop') {
+    s('path', { d: 'M66 56 Q80 80 76 104 L62 100 Q66 76 60 58 Z', fill: '#262626', stroke: ink, 'stroke-width': '2.4', 'stroke-linejoin': 'round' }, cape);
+  }
+  s('path', { d: 'M27 96 Q32 99 37 97 M63 97 Q68 99 73 96', fill: 'none', stroke: '#F2C14E', 'stroke-width': '1.6' }, cape);
+  // Boots + short legs under the coat skirt.
+  s('path', { d: 'M40 94 L39 106 L47 106 L47 94 Z M53 94 L53 106 L61 106 L60 94 Z', fill: '#232323', stroke: ink, 'stroke-width': '2.2' });
+  s('path', { d: 'M37 104 L48 104 L48 109 L35 109 Z M52 104 L63 104 L65 109 L52 109 Z', fill: '#111111', stroke: ink, 'stroke-width': '1.8' });
+  s('path', { d: 'M39 106 L46 106 M54 106 L61 106', stroke: '#F2C14E', 'stroke-width': '1.4' });
+  // Coat: flared skirt, cel side-shade, lapels, sash, buttons, belt, hem trim.
+  const skirt = s('g', { class: 'fig-coat-tail' });
+  s('path', { d: 'M31 102 L37 56 Q50 48 63 56 L69 102 Q59 107 50 102 Q41 107 31 102 Z', fill: coat, stroke: ink, 'stroke-width': '2.8', 'stroke-linejoin': 'round' }, skirt);
+  s('path', { d: 'M50 51 L63 56 L69 102 Q59 107 50 102 Z', fill: 'rgba(0,0,0,.30)' }, skirt);
+  s('path', { d: 'M36 62 Q34 82 35 98 M64 62 Q66 82 65 98', fill: 'none', stroke: 'rgba(245,245,242,.20)', 'stroke-width': '1.6' }, skirt);
+  s('path', { d: 'M41 54 L50 66 L59 54 L56 76 L44 76 Z', fill: cloth, stroke: ink, 'stroke-width': '2' });
+  s('path', { d: 'M41 54 L50 66 L44 76 M59 54 L50 66 L56 76', fill: 'none', stroke: '#8A8A84', 'stroke-width': '1.4' });
+  s('polygon', { points: '50,60 54,66 50,72 46,66', fill: queen ? '#3E6E5E' : '#F2C14E', stroke: ink, 'stroke-width': '1.4' });
+  s('path', { d: 'M50 76 L50 100', stroke: queen ? '#F2C14E' : '#F5F5F2', 'stroke-width': '2.2' });
+  for (const y of [81, 88, 95]) s('circle', { cx: '45.5', cy: String(y), r: '1.6', fill: '#F2C14E', stroke: ink, 'stroke-width': '.8' });
+  s('rect', { x: '36', y: '75', width: '28', height: '6', fill: '#171717', stroke: ink, 'stroke-width': '1.8' });
+  s('rect', { x: '45.5', y: '75.8', width: '9', height: '4.4', fill: 'none', stroke: '#F2C14E', 'stroke-width': '1.8' });
+  s('path', { d: 'M35 97 Q50 102 65 97', fill: 'none', stroke: '#F2C14E', 'stroke-width': '1.7', 'stroke-dasharray': '3 2.4' });
+  // Shoulder guards + feather epaulettes (faction language).
+  for (const [x, flip] of [[35, -1], [65, 1]]                      ) {
+    s('path', { d: 'M' + x + ' 54 Q' + (x + 9 * flip) + ' 56 ' + (x + 8 * flip) + ' 63 Q' + x + ' 66 ' + (x - 3 * flip) + ' 60 Z', fill: '#3A3A38', stroke: ink, 'stroke-width': '2.2' });
+    s('path', { d: 'M' + x + ' 55 Q' + (x + 10 * flip) + ' 50 ' + (x + 13 * flip) + ' 54 Q' + (x + 6 * flip) + ' 58 ' + x + ' 58 Z', fill: '#1B1B1B', stroke: ink, 'stroke-width': '1.4' });
+  }
+  // Arms: puff sleeves + cuffs + hands; weapon arm micro-moves as a layer.
+  const sleeveL = s('g', { class: 'fig-sleeve' });
+  s('path', { d: 'M38 58 Q27 64 26 76 L34 80 Q36 68 42 62 Z', fill: coat, stroke: ink, 'stroke-width': '2.4' }, sleeveL);
+  s('path', { d: 'M26 74 L34 78 L33 82 L25 78 Z', fill: cloth, stroke: ink, 'stroke-width': '1.8' }, sleeveL);
+  s('circle', { cx: '28', cy: '82', r: '4.4', fill: 'url(#' + uid + 'skin)', stroke: ink, 'stroke-width': '2' }, sleeveL);
+  const armR = s('g', { class: 'fig-weapon' });
+  s('path', { d: 'M62 58 Q73 64 74 76 L66 80 Q64 68 58 62 Z', fill: coat, stroke: ink, 'stroke-width': '2.4' }, armR);
+  s('path', { d: 'M74 74 L66 78 L67 82 L75 78 Z', fill: cloth, stroke: ink, 'stroke-width': '1.8' }, armR);
+  s('circle', { cx: '72', cy: '82', r: '4.4', fill: 'url(#' + uid + 'skin)', stroke: ink, 'stroke-width': '2' }, armR);
+  // Head: 40px of the 118px stage (2.3-head). Ears, cel shade, watery eyes.
+  s('circle', { cx: '30', cy: '40', r: '5', fill: 'url(#' + uid + 'skin)', stroke: ink, 'stroke-width': '2' });
+  s('circle', { cx: '70', cy: '40', r: '5', fill: 'url(#' + uid + 'skin)', stroke: ink, 'stroke-width': '2' });
+  s('ellipse', { cx: '50', cy: '38', rx: '20', ry: '19', fill: 'url(#' + uid + 'skin)', stroke: ink, 'stroke-width': '2.8' });
+  s('path', { d: 'M60 22 Q71 32 66 48 Q62 55 55 56 Q64 40 60 22 Z', fill: 'rgba(190,130,80,.20)' });
+  const brow = (d        , cls        )       => { s('path', { d, class: 'fig-brow ' + cls, fill: 'none', stroke: '#2B2B2B', 'stroke-width': '2.4', 'stroke-linecap': 'round' }); };
+  brow('M38 35 Q42 33 46 35', 'fig-brow-l'); brow('M54 35 Q58 33 62 35', 'fig-brow-r');
+  for (const cx of [42.5, 57.5]) {
+    const eye = s('g', { class: 'fig-eye' });
+    s('ellipse', { cx: String(cx), cy: '41', rx: '4', ry: '5.4', fill: '#FFFFFF', stroke: ink, 'stroke-width': '1.7' }, eye);
+    s('ellipse', { cx: String(cx), cy: '41.6', rx: '2.7', ry: '3.9', fill: queen ? 'url(#' + uid + 'iris)' : '#3A2E28' }, eye);
+    s('circle', { cx: String(cx), cy: '42', r: '1.35', fill: '#141414' }, eye);
+    s('circle', { cx: String(cx + 1.1), cy: '39.2', r: '1.05', fill: '#FFFFFF' }, eye);
+    s('circle', { cx: String(cx - 1), cy: '43.6', r: '.55', fill: 'rgba(255,255,255,.85)' }, eye);
+    s('path', { d: 'M' + (cx - 4.4) + ' 37.6 Q' + cx + ' 34.8 ' + (cx + 4.4) + ' 37.6', fill: 'none', stroke: ink, 'stroke-width': '2.4', 'stroke-linecap': 'round' }, eye);
+    s('path', { d: 'M' + (cx - 4.4) + ' 37.6 L' + (cx - 6) + ' 36.4 M' + (cx + 4.4) + ' 37.6 L' + (cx + 6) + ' 36.4', stroke: ink, 'stroke-width': '1.8', 'stroke-linecap': 'round' }, eye);
+  }
+  s('path', { d: 'M50 43 L49 47 Q50 48.2 51.4 47.4', fill: 'none', stroke: '#C98F5F', 'stroke-width': '1.5', 'stroke-linecap': 'round' });
+  s('path', { d: 'M45.5 50.5 Q50 53 54.5 50.5', class: 'fig-mouth', fill: 'none', stroke: '#8A4B3A', 'stroke-width': '2.1', 'stroke-linecap': 'round' });
+  s('path', { d: 'M45 50 Q50 56 55 50 Q50 52.4 45 50 Z', class: 'fig-mouth-happy', fill: '#8A4B3A', stroke: ink, 'stroke-width': '1.2' });
+  s('ellipse', { cx: '36.5', cy: '48', rx: '4.2', ry: '2.3', fill: 'rgba(232,150,130,.45)' });
+  s('ellipse', { cx: '63.5', cy: '48', rx: '4.2', ry: '2.3', fill: 'rgba(232,150,130,.45)' });
   const lantern = (x        , y        , big = false, parent      )       => {
     const lg = s('g', { class: 'fig-lantern' }, parent);
-    const w = big ? 16 : 12; const h = big ? 20 : 15;
-    s('circle', { cx: String(x), cy: String(y + h / 2), r: big ? '15' : '11', fill: 'url(#' + uid + 'glow)', class: 'fig-lamp-glow' }, lg);
-    s('path', { d: 'M' + x + ' ' + (y - 9) + ' Q' + (x + 3) + ' ' + (y - 4) + ' ' + x + ' ' + y, fill: 'none', stroke: '#8A6414', 'stroke-width': '2.2' }, lg);
-    s('circle', { cx: String(x), cy: String(y - 9), r: '2.4', fill: 'none', stroke: '#8A6414', 'stroke-width': '2' }, lg);
+    const w = big ? 17 : 13; const h = big ? 22 : 17;
+    s('circle', { cx: String(x), cy: String(y + h / 2), r: big ? '16' : '12', fill: 'url(#' + uid + 'glow)', class: 'fig-lamp-glow' }, lg);
+    s('path', { d: 'M' + x + ' ' + (y - 10) + ' Q' + (x + 3) + ' ' + (y - 5) + ' ' + x + ' ' + y, fill: 'none', stroke: '#8A6414', 'stroke-width': '2.2' }, lg);
+    s('circle', { cx: String(x), cy: String(y - 10), r: '2.5', fill: 'none', stroke: '#8A6414', 'stroke-width': '2' }, lg);
     s('path', { d: 'M' + (x - w / 2 - 2) + ' ' + y + ' L' + (x + w / 2 + 2) + ' ' + y + ' L' + (x + w / 2) + ' ' + (y + 4) + ' L' + (x - w / 2) + ' ' + (y + 4) + ' Z', fill: '#3A2C10', stroke: '#F2C14E', 'stroke-width': '2' }, lg);
     s('rect', { x: String(x - w / 2), y: String(y + 3), width: String(w), height: String(h - 5), fill: '#FFF3C4', stroke: '#8A6414', 'stroke-width': '2.4' }, lg);
     s('path', { d: 'M' + x + ' ' + (y + 3) + ' L' + x + ' ' + (y + h - 2) + ' M' + (x - w / 2) + ' ' + (y + h / 2) + ' L' + (x + w / 2) + ' ' + (y + h / 2), stroke: '#8A6414', 'stroke-width': '1.4' }, lg);
-    s('path', { d: 'M' + x + ' ' + (y + 5) + ' Q' + (x + 3.4) + ' ' + (y + h / 2) + ' ' + x + ' ' + (y + h - 4) + ' Q' + (x - 3.4) + ' ' + (y + h / 2) + ' ' + x + ' ' + (y + 5) + ' Z', fill: '#F2C14E', class: 'fig-flame' }, lg);
-    s('rect', { x: String(x - w / 2 - 1), y: String(y + h - 2), width: String(w + 2), height: '3.4', fill: '#3A2C10', stroke: '#F2C14E', 'stroke-width': '1.8' }, lg);
+    s('path', { d: 'M' + x + ' ' + (y + 5) + ' Q' + (x + 3.6) + ' ' + (y + h / 2) + ' ' + x + ' ' + (y + h - 4) + ' Q' + (x - 3.6) + ' ' + (y + h / 2) + ' ' + x + ' ' + (y + 5) + ' Z', fill: '#F2C14E', class: 'fig-flame' }, lg);
+    s('rect', { x: String(x - w / 2 - 1), y: String(y + h - 2), width: String(w + 2), height: '3.6', fill: '#3A2C10', stroke: '#F2C14E', 'stroke-width': '1.8' }, lg);
   };
   const rapier = (x1        , y1        , x2        , y2        )       => {
     const rg = s('g', { class: 'fig-blade' }, armR);
-    s('path', { d: 'M' + x1 + ' ' + y1 + ' L' + x2 + ' ' + y2, stroke: '#EDEDE8', 'stroke-width': '3.6', 'stroke-linecap': 'round' }, rg);
+    s('path', { d: 'M' + x1 + ' ' + y1 + ' L' + x2 + ' ' + y2, stroke: '#EDEDE8', 'stroke-width': '3.8', 'stroke-linecap': 'round' }, rg);
     s('path', { d: 'M' + x1 + ' ' + y1 + ' L' + x2 + ' ' + y2, stroke: '#8A8A84', 'stroke-width': '1.2', 'stroke-linecap': 'round' }, rg);
     s('path', { d: 'M' + (x1 - 5) + ' ' + (y1 + 5) + ' Q' + x1 + ' ' + (y1 - 2) + ' ' + (x1 + 5) + ' ' + (y1 - 5), fill: 'none', stroke: '#F2C14E', 'stroke-width': '3' }, rg);
     s('path', { d: 'M' + x1 + ' ' + y1 + ' L' + (x1 - 5) + ' ' + (y1 + 7), stroke: '#2B2B2B', 'stroke-width': '4', 'stroke-linecap': 'round' }, rg);
-    s('circle', { cx: String(x1 - 6), cy: String(y1 + 8), r: '2.4', fill: '#F2C14E', stroke: ink, 'stroke-width': '1.2' }, rg);
+    s('circle', { cx: String(x1 - 6), cy: String(y1 + 8), r: '2.5', fill: '#F2C14E', stroke: ink, 'stroke-width': '1.2' }, rg);
   };
   const shield = (x        , big = false)       => {
-    const w = big ? 24 : 18;
-    s('path', { d: 'M' + x + ' 48 L' + (x + w) + ' 43 L' + (x + w) + ' 72 Q' + (x + w / 2) + ' 84 ' + x + ' 76 Z', fill: '#313131', stroke: '#F5F5F2', 'stroke-width': '2.6', 'stroke-linejoin': 'round' });
-    s('path', { d: 'M' + (x + 4) + ' 52 L' + (x + w - 4) + ' 49 L' + (x + w - 4) + ' 70 Q' + (x + w / 2) + ' 78 ' + (x + 4) + ' 72 Z', fill: 'none', stroke: '#F2C14E', 'stroke-width': '1.8' });
-    s('polygon', { points: (x + w / 2) + ',55 ' + (x + w / 2 + 4) + ',62 ' + (x + w / 2) + ',69 ' + (x + w / 2 - 4) + ',62', fill: '#F2C14E' });
+    const w = big ? 25 : 19;
+    const sg = s('g', { class: 'fig-shield' });
+    s('path', { d: 'M' + x + ' 54 L' + (x + w) + ' 48 L' + (x + w) + ' 82 Q' + (x + w / 2) + ' 96 ' + x + ' 87 Z', fill: '#313131', stroke: '#F5F5F2', 'stroke-width': '2.6', 'stroke-linejoin': 'round' }, sg);
+    s('path', { d: 'M' + (x + 4) + ' 58 L' + (x + w - 4) + ' 54 L' + (x + w - 4) + ' 80 Q' + (x + w / 2) + ' 89 ' + (x + 4) + ' 83 Z', fill: 'none', stroke: '#F2C14E', 'stroke-width': '1.8' }, sg);
+    s('polygon', { points: (x + w / 2) + ',61 ' + (x + w / 2 + 4.5) + ',69 ' + (x + w / 2) + ',77 ' + (x + w / 2 - 4.5) + ',69', fill: '#F2C14E' }, sg);
+    s('path', { d: 'M' + (x + 3) + ' 66 L' + (x + w - 3) + ' 63', stroke: 'rgba(245,245,242,.35)', 'stroke-width': '1.5' }, sg);
+  };
+  const feather = (parent     , x        , y        , flip = 1)       => {
+    s('path', { d: 'M' + x + ' ' + y + ' Q' + (x + 12 * flip) + ' ' + (y - 9) + ' ' + (x + 20 * flip) + ' ' + (y - 6) +
+      ' Q' + (x + 11 * flip) + ' ' + (y - 1) + ' ' + (x + 5 * flip) + ' ' + (y + 5) + ' Z',
+      fill: '#1B1B1B', stroke: ink, 'stroke-width': '1.7', class: 'fig-feather' }, parent);
+    s('path', { d: 'M' + x + ' ' + y + ' Q' + (x + 10 * flip) + ' ' + (y - 4) + ' ' + (x + 18 * flip) + ' ' + (y - 6), fill: 'none', stroke: '#6E6E68', 'stroke-width': '1.3' }, parent);
   };
   const hair = s('g', { class: 'fig-hair' });
   if (type === 'pawn') {
-    s('path', { d: 'M32 42 Q30 18 50 17 Q70 18 68 42 L61 36 Q62 27 50 26 Q38 27 39 36 Z', fill: '#3A3A38', stroke: ink, 'stroke-width': '2.6' }, hair);
-    s('path', { d: 'M40 26 Q44 21 50 20 M56 21 Q61 24 62 30', fill: 'none', stroke: '#6E6E68', 'stroke-width': '1.8', 'stroke-linecap': 'round' }, hair);
-    s('rect', { x: '34', y: '17', width: '32', height: '6', fill: '#232323', stroke: ink, 'stroke-width': '2' }, hair);
-    lantern(24, 64); rapier(67, 66, 84, 46);
+    s('path', { d: 'M29 44 Q26 16 50 15 Q74 16 71 44 L62 37 Q63 26 50 25 Q37 26 38 37 Z', fill: '#3A3A38', stroke: ink, 'stroke-width': '2.6' }, hair);
+    s('path', { d: 'M38 26 Q43 20 50 19 M57 20 Q63 23 64 30', fill: 'none', stroke: '#6E6E68', 'stroke-width': '1.9', 'stroke-linecap': 'round' }, hair);
+    s('rect', { x: '31', y: '14', width: '38', height: '7', fill: '#232323', stroke: ink, 'stroke-width': '2' }, hair);
+    s('rect', { x: '31', y: '19.5', width: '38', height: '2.2', fill: '#F2C14E' }, hair);
+    feather(hair, 66, 18, 1);
+    lantern(20, 74); rapier(70, 76, 88, 52);
   } else if (type === 'knight') {
-    s('path', { d: 'M33 40 Q33 17 50 16 Q67 17 67 40 L60 40 L60 30 L40 30 L40 40 Z', fill: '#55554F', stroke: ink, 'stroke-width': '2.6' }, hair);
-    s('path', { d: 'M36 30 L64 30 M50 16 L50 30', stroke: '#2B2B2B', 'stroke-width': '1.8' }, hair);
-    s('path', { d: 'M50 16 Q56 3 70 5 Q60 10 55 20 Z M52 15 Q62 6 72 10 Q61 13 56 21 Z', fill: '#F2C14E', stroke: '#8A6414', 'stroke-width': '1.6' }, hair);
-    shield(13); rapier(68, 68, 88, 32);
+    s('path', { d: 'M30 42 Q30 15 50 14 Q70 15 70 42 L62 42 L62 29 L38 29 L38 42 Z', fill: '#55554F', stroke: ink, 'stroke-width': '2.6' }, hair);
+    s('path', { d: 'M34 29 L66 29 M50 14 L50 29 M38 20 L62 20', stroke: '#2B2B2B', 'stroke-width': '1.8' }, hair);
+    const plume = s('g', { class: 'fig-hair-strand' }, hair);
+    s('path', { d: 'M50 14 Q57 0 73 2 Q62 8 56 18 Z M53 13 Q64 3 76 7 Q64 11 58 19 Z', fill: '#F2C14E', stroke: '#8A6414', 'stroke-width': '1.6' }, plume);
+    shield(8); rapier(71, 78, 92, 36);
   } else if (type === 'bishop') {
-    s('path', { d: 'M36 36 L50 6 L64 36 Q50 29 36 36 Z', fill: cloth, stroke: ink, 'stroke-width': '2.6', 'stroke-linejoin': 'round' }, hair);
-    s('path', { d: 'M50 12 L50 29 M43 20 L57 20', stroke: '#F2C14E', 'stroke-width': '3.2', 'stroke-linecap': 'round' }, hair);
-    s('path', { d: 'M40 32 Q50 27 60 32', fill: 'none', stroke: '#8A6414', 'stroke-width': '1.8', 'stroke-dasharray': '3 2' }, hair);
-    s('path', { d: 'M76 90 L76 42', stroke: '#8A6414', 'stroke-width': '4', 'stroke-linecap': 'round' });
-    s('polygon', { points: '76,24 85,38 76,52 67,38', fill: 'rgba(242,193,78,.18)', stroke: '#F2C14E', 'stroke-width': '2.6' });
-    s('circle', { cx: '76', cy: '38', r: '3.4', fill: '#FFE9A8', class: 'fig-glowdot' });
-    lantern(23, 66);
+    s('path', { d: 'M33 38 L50 4 L67 38 Q50 30 33 38 Z', fill: cloth, stroke: ink, 'stroke-width': '2.6', 'stroke-linejoin': 'round' }, hair);
+    s('path', { d: 'M50 11 L50 30 M42 20 L58 20', stroke: '#F2C14E', 'stroke-width': '3.4', 'stroke-linecap': 'round' }, hair);
+    s('path', { d: 'M38 34 Q50 28 62 34', fill: 'none', stroke: '#8A6414', 'stroke-width': '1.8', 'stroke-dasharray': '3 2' }, hair);
+    const strand = s('g', { class: 'fig-hair-strand' }, hair);
+    s('path', { d: 'M34 36 Q30 52 34 64 L40 60 Q37 48 39 38 Z M66 36 Q70 52 66 64 L60 60 Q63 48 61 38 Z', fill: '#D8D8D2', stroke: ink, 'stroke-width': '2' }, strand);
+    s('path', { d: 'M80 104 L80 48', stroke: '#8A6414', 'stroke-width': '4.2', 'stroke-linecap': 'round' });
+    s('polygon', { points: '80,26 90,42 80,58 70,42', fill: 'rgba(242,193,78,.18)', stroke: '#F2C14E', 'stroke-width': '2.6' });
+    s('circle', { cx: '80', cy: '42', r: '3.8', fill: '#FFE9A8', class: 'fig-glowdot' });
+    lantern(19, 76);
   } else if (type === 'rook') {
-    s('path', { d: 'M32 36 L32 18 L41 18 L41 25 L47 25 L47 18 L54 18 L54 25 L60 25 L60 18 L68 18 L68 36 Q50 29 32 36 Z', fill: '#7A7466', stroke: ink, 'stroke-width': '2.6', 'stroke-linejoin': 'round' }, hair);
-    s('path', { d: 'M36 29 L64 29 M41 18 L41 29 M60 18 L60 29', stroke: '#4A463C', 'stroke-width': '1.6' }, hair);
-    shield(10, true); lantern(80, 54, true);
+    s('path', { d: 'M29 38 L29 16 L39 16 L39 24 L46 24 L46 16 L54 16 L54 24 L61 24 L61 16 L71 16 L71 38 Q50 30 29 38 Z', fill: '#7A7466', stroke: ink, 'stroke-width': '2.6', 'stroke-linejoin': 'round' }, hair);
+    s('path', { d: 'M33 30 L67 30 M39 16 L39 30 M61 16 L61 30', stroke: '#4A463C', 'stroke-width': '1.6' }, hair);
+    s('circle', { cx: '50', cy: '21', r: '3', fill: '#F2C14E', stroke: '#8A6414', 'stroke-width': '1.4' }, hair);
+    feather(hair, 30, 20, -1);
+    shield(5, true); lantern(83, 62, true);
   } else if (queen) {
-    // Avatar likeness: silver long ponytail, black feather ornament, waist lantern.
-    s('path', { d: 'M62 24 Q82 34 80 62 Q78 82 68 88 Q74 58 60 38 Z', fill: '#D8DCE2', stroke: ink, 'stroke-width': '2.6', 'stroke-linejoin': 'round' }, hair);
-    s('path', { d: 'M66 34 Q76 48 73 72 M62 42 Q70 56 68 78', fill: 'none', stroke: '#9AA3AE', 'stroke-width': '1.8', 'stroke-linecap': 'round' }, hair);
-    s('path', { d: 'M31 54 Q27 18 50 16 Q73 18 69 54 L61 54 Q64 32 50 30 Q36 32 39 54 Z', fill: '#E8ECF1', stroke: ink, 'stroke-width': '2.6' }, hair);
-    s('path', { d: 'M38 30 Q44 21 52 20 M55 21 Q62 25 63 34', fill: 'none', stroke: '#AEB7C2', 'stroke-width': '2', 'stroke-linecap': 'round' }, hair);
-    s('path', { d: 'M35 24 Q24 14 14 18 Q24 22 30 32 Z M37 28 Q27 24 19 29 Q29 31 34 37 Z', fill: '#1B1B1B', stroke: ink, 'stroke-width': '1.8' }, hair);
-    s('polygon', { points: '50,9 55,17 50,25 45,17', fill: '#F2C14E', stroke: '#8A6414', 'stroke-width': '1.6' }, hair);
-    lantern(30, 70, false); rapier(68, 64, 90, 30);
-    const cannon = s('g', { class: 'fig-cannon', transform: 'rotate(-16 66 76)' }, armR);
-    s('rect', { x: '56', y: '72', width: '22', height: '8', fill: '#4A4A46', stroke: ink, 'stroke-width': '2.2' }, cannon);
-    s('rect', { x: '74', y: '71', width: '6', height: '10', fill: '#232323', stroke: ink, 'stroke-width': '2' }, cannon);
-    s('path', { d: 'M62 72 L62 80 M69 72 L69 80', stroke: '#F2C14E', 'stroke-width': '2' }, cannon);
-    s('path', { d: 'M60 80 L58 87 L64 87 L64 80 Z', fill: '#2B2B2B', stroke: ink, 'stroke-width': '1.8' }, cannon);
+    // Avatar likeness: silver bangs + long ponytail, black feather, waist lantern.
+    s('path', { d: 'M28 58 Q24 16 50 14 Q76 16 72 58 L63 58 Q66 32 50 29 Q34 32 37 58 Z', fill: silver, stroke: ink, 'stroke-width': '2.6' }, hair);
+    s('path', { d: 'M36 30 Q43 20 52 19 M56 20 Q64 24 65 34 M33 44 Q32 52 34 56', fill: 'none', stroke: '#AEB7C2', 'stroke-width': '2', 'stroke-linecap': 'round' }, hair);
+    const strand = s('g', { class: 'fig-hair-strand' }, hair);
+    s('path', { d: 'M62 22 Q74 30 72 46 Q66 34 58 28 Z', fill: silver, stroke: ink, 'stroke-width': '2' }, strand);
+    s('circle', { cx: '63', cy: '23', r: '3.4', fill: '#1B1B1B', stroke: '#F2C14E', 'stroke-width': '1.6' }, hair);
+    feather(hair, 34, 26, -1);
+    s('polygon', { points: '50,7 55.5,16 50,25 44.5,16', fill: '#F2C14E', stroke: '#8A6414', 'stroke-width': '1.6' }, hair);
+    lantern(26, 80); rapier(71, 74, 94, 34);
+    const cannon = s('g', { class: 'fig-cannon', transform: 'rotate(-16 68 88)' }, armR);
+    s('rect', { x: '57', y: '84', width: '24', height: '9', fill: '#4A4A46', stroke: ink, 'stroke-width': '2.2' }, cannon);
+    s('rect', { x: '77', y: '83', width: '7', height: '11', fill: '#232323', stroke: ink, 'stroke-width': '2' }, cannon);
+    s('path', { d: 'M63 84 L63 93 M71 84 L71 93', stroke: '#F2C14E', 'stroke-width': '2' }, cannon);
+    s('path', { d: 'M61 93 L59 101 L66 101 L66 93 Z', fill: '#2B2B2B', stroke: ink, 'stroke-width': '1.8' }, cannon);
   } else {
-    s('path', { d: 'M34 38 L41 10 L50 23 L59 10 L66 38 Q50 30 34 38 Z', fill: '#1B1B1B', stroke: '#F2C14E', 'stroke-width': '2.8', 'stroke-linejoin': 'round' }, hair);
-    s('path', { d: 'M41 14 L46 27 M59 14 L54 27', stroke: '#4A4A46', 'stroke-width': '1.8' }, hair);
-    s('circle', { cx: '50', cy: '19', r: '4', fill: '#F2C14E', stroke: '#8A6414', 'stroke-width': '1.6' }, hair);
-    s('path', { d: 'M41 50 Q50 58 59 50 L56 62 Q50 66 44 62 Z', fill: '#D8D8D2', stroke: ink, 'stroke-width': '2' });
-    lantern(22, 56, true);
-    s('path', { d: 'M80 90 L80 38', stroke: '#8A6414', 'stroke-width': '4', 'stroke-linecap': 'round' });
-    s('circle', { cx: '80', cy: '31', r: '8', fill: 'rgba(242,193,78,.16)', stroke: '#F2C14E', 'stroke-width': '2.8' });
-    s('path', { d: 'M80 25 L80 37 M74 31 L86 31', stroke: '#F2C14E', 'stroke-width': '2.2' });
+    s('path', { d: 'M31 40 L39 8 L50 22 L61 8 L69 40 Q50 31 31 40 Z', fill: '#1B1B1B', stroke: '#F2C14E', 'stroke-width': '2.8', 'stroke-linejoin': 'round' }, hair);
+    s('path', { d: 'M39 13 L45 28 M61 13 L55 28', stroke: '#4A4A46', 'stroke-width': '1.8' }, hair);
+    s('circle', { cx: '50', cy: '19', r: '4.4', fill: '#F2C14E', stroke: '#8A6414', 'stroke-width': '1.6' }, hair);
+    feather(hair, 66, 24, 1); feather(hair, 34, 24, -1);
+    s('path', { d: 'M40 54 Q50 63 60 54 L57 68 Q50 73 43 68 Z', fill: '#D8D8D2', stroke: ink, 'stroke-width': '2' });
+    s('path', { d: 'M45 60 Q50 64 55 60', fill: 'none', stroke: '#9A9A92', 'stroke-width': '1.6' });
+    lantern(18, 64, true);
+    s('path', { d: 'M84 104 L84 44', stroke: '#8A6414', 'stroke-width': '4.2', 'stroke-linecap': 'round' });
+    s('circle', { cx: '84', cy: '36', r: '9', fill: 'rgba(242,193,78,.16)', stroke: '#F2C14E', 'stroke-width': '2.8' });
+    s('path', { d: 'M84 29 L84 43 M77 36 L91 36', stroke: '#F2C14E', 'stroke-width': '2.2' });
   }
   if (detail) {
-    s('path', { d: 'M38 58 Q50 63 62 58 M39 78 Q50 82 61 78', fill: 'none', stroke: 'rgba(245,245,242,.35)', 'stroke-width': '1.3', 'stroke-dasharray': '2.5 2.5' });
+    s('path', { d: 'M37 64 Q50 69 63 64 M38 90 Q50 94 62 90', fill: 'none', stroke: 'rgba(245,245,242,.35)', 'stroke-width': '1.3', 'stroke-dasharray': '2.5 2.5' });
   }
 }
 function buildSeabornFigure(g     , type        , uid        , detail         )       {
   const s = figPainter(g);
   const skin = 'url(#' + uid + 'sea)';
+  const darkSkin = 'url(#' + uid + 'seaDark)';
   const dark = '#164E5E'; const pale = '#9FD8DE'; const ink = '#0B303C';
   const tentacle = (x        , flip        , len = 1)       => {
     const tg = s('g', { class: 'fig-tentacle' });
-    const tipX = x + 2 * flip; const tipY = 88 + 6 * len;
-    s('path', { d: 'M' + x + ' 70 Q' + (x + 13 * flip) + ' 80 ' + (x + 7 * flip) + ' ' + (tipY - 4) + ' Q' + tipX + ' ' + (tipY + 3) + ' ' + (x - 7 * flip) + ' ' + (tipY - 5),
-      fill: 'none', stroke: dark, 'stroke-width': '7', 'stroke-linecap': 'round' }, tg);
-    s('path', { d: 'M' + x + ' 70 Q' + (x + 13 * flip) + ' 80 ' + (x + 7 * flip) + ' ' + (tipY - 4),
-      fill: 'none', stroke: '#57B7C4', 'stroke-width': '2.4', 'stroke-linecap': 'round' }, tg);
+    const tipY = 100 + 7 * len;
+    s('path', { d: 'M' + x + ' 80 Q' + (x + 14 * flip) + ' 92 ' + (x + 8 * flip) + ' ' + (tipY - 4) + ' Q' + (x + 2 * flip) + ' ' + (tipY + 3) + ' ' + (x - 8 * flip) + ' ' + (tipY - 5),
+      fill: 'none', stroke: dark, 'stroke-width': '7.5', 'stroke-linecap': 'round' }, tg);
+    s('path', { d: 'M' + x + ' 80 Q' + (x + 14 * flip) + ' 92 ' + (x + 8 * flip) + ' ' + (tipY - 4),
+      fill: 'none', stroke: '#57B7C4', 'stroke-width': '2.5', 'stroke-linecap': 'round' }, tg);
     for (let i = 0; i < 3; i++) {
-      s('circle', { cx: String(x + (8 - i * 3) * flip), cy: String(79 + i * 5), r: String(2 - i * 0.35), fill: '#D9F4F1', stroke: dark, 'stroke-width': '1' }, tg);
+      s('circle', { cx: String(x + (9 - i * 3.4) * flip), cy: String(90 + i * 5.5), r: String(2.1 - i * 0.35), fill: '#D9F4F1', stroke: dark, 'stroke-width': '1' }, tg);
     }
   };
-  const eyes = (y = 48, glow = '#EAFBFC')       => {
-    for (const cx of [43, 57]) {
+  const eyes = (y = 52, glow = '#EAFBFC')       => {
+    for (const cx of [41.5, 58.5]) {
       const eye = s('g', { class: 'fig-eye fig-eye-sea' });
-      s('ellipse', { cx: String(cx), cy: String(y), rx: '4', ry: '5', fill: glow, stroke: ink, 'stroke-width': '1.8' }, eye);
-      s('ellipse', { cx: String(cx), cy: String(y + .5), rx: '1.7', ry: '3', fill: '#0B303C' }, eye);
-      s('circle', { cx: String(cx + 1.2), cy: String(y - 1.8), r: '.9', fill: '#FFFFFF' }, eye);
-      s('circle', { cx: String(cx - 1), cy: String(y + 2.2), r: '.5', fill: 'rgba(255,255,255,.78)' }, eye);
-      s('path', { d: 'M' + (cx - 4.6) + ' ' + (y - 5.6) + ' Q' + cx + ' ' + (y - 8) + ' ' + (cx + 4.6) + ' ' + (y - 5.6), class: 'fig-brow', fill: 'none', stroke: ink, 'stroke-width': '2.4', 'stroke-linecap': 'round' }, eye);
+      s('ellipse', { cx: String(cx), cy: String(y), rx: '4.8', ry: '6', fill: glow, stroke: ink, 'stroke-width': '1.9' }, eye);
+      s('ellipse', { cx: String(cx), cy: String(y + .6), rx: '2', ry: '3.7', fill: '#0B303C' }, eye);
+      s('circle', { cx: String(cx + 1.4), cy: String(y - 2.2), r: '1.05', fill: '#FFFFFF' }, eye);
+      s('circle', { cx: String(cx - 1.2), cy: String(y + 2.6), r: '.55', fill: 'rgba(255,255,255,.78)' }, eye);
+      s('path', { d: 'M' + (cx - 5.4) + ' ' + (y - 6.6) + ' Q' + cx + ' ' + (y - 9.4) + ' ' + (cx + 5.4) + ' ' + (y - 6.6), class: 'fig-brow', fill: 'none', stroke: ink, 'stroke-width': '2.5', 'stroke-linecap': 'round' }, eye);
     }
+    s('ellipse', { cx: '33', cy: String(y + 8), rx: '4', ry: '2.2', fill: 'rgba(127,212,242,.4)' });
+    s('ellipse', { cx: '67', cy: String(y + 8), rx: '4', ry: '2.2', fill: 'rgba(127,212,242,.4)' });
   };
-  const mouth = (y = 60)       => {
-    s('path', { d: 'M43 ' + y + ' Q50 ' + (y + 4) + ' 57 ' + y + ' L54 ' + (y + 4) + ' L51 ' + y + ' L48 ' + (y + 4) + ' L45 ' + y + ' Z', fill: '#0B303C', stroke: ink, 'stroke-width': '1.4', 'stroke-linejoin': 'round' });
-    s('path', { d: 'M45 ' + y + ' L47 ' + (y + 3) + ' L49 ' + y + ' M52 ' + y + ' L54 ' + (y + 3) + ' L56 ' + y, fill: '#EAFBFC' });
+  const mouth = (y = 66)       => {
+    s('path', { d: 'M42 ' + y + ' Q50 ' + (y + 5) + ' 58 ' + y + ' L55 ' + (y + 4.6) + ' L51.5 ' + y + ' L48.5 ' + (y + 4.6) + ' L45 ' + y + ' Z', fill: '#0B303C', stroke: ink, 'stroke-width': '1.4', 'stroke-linejoin': 'round', class: 'fig-mouth' });
+    s('path', { d: 'M44.5 ' + y + ' L46.5 ' + (y + 3.4) + ' L48.5 ' + y + ' M51.5 ' + y + ' L53.5 ' + (y + 3.4) + ' L55.5 ' + y, fill: '#EAFBFC' });
   };
   const scales = (rows          )       => {
     for (const y of rows) {
-      s('path', { d: 'M36 ' + y + ' Q43 ' + (y + 5) + ' 50 ' + y + ' Q57 ' + (y + 5) + ' 64 ' + y, fill: 'none', stroke: 'rgba(217,244,241,.55)', 'stroke-width': '1.7' });
-      s('path', { d: 'M40 ' + (y + 4) + ' Q50 ' + (y + 9) + ' 60 ' + (y + 4), fill: 'none', stroke: 'rgba(11,48,60,.45)', 'stroke-width': '1.5' });
+      s('path', { d: 'M34 ' + y + ' Q42 ' + (y + 5.5) + ' 50 ' + y + ' Q58 ' + (y + 5.5) + ' 66 ' + y, fill: 'none', stroke: 'rgba(217,244,241,.55)', 'stroke-width': '1.8' });
+      s('path', { d: 'M38 ' + (y + 4.5) + ' Q50 ' + (y + 10) + ' 62 ' + (y + 4.5), fill: 'none', stroke: 'rgba(11,48,60,.45)', 'stroke-width': '1.5' });
     }
   };
   const glowDots = (pts                    )       => {
-    for (const [x, y] of pts) s('circle', { cx: String(x), cy: String(y), r: '2', fill: '#BFF3F5', class: 'fig-glowdot' });
+    for (const [x, y] of pts) s('circle', { cx: String(x), cy: String(y), r: '2.1', fill: '#BFF3F5', class: 'fig-glowdot' });
   };
   const fin = (d        , ribs        )       => {
     const fg = s('g', { class: 'fig-fin' });
     s('path', { d, fill: 'rgba(87,183,196,.72)', stroke: dark, 'stroke-width': '2.4', 'stroke-linejoin': 'round' }, fg);
     s('path', { d: ribs, fill: 'none', stroke: 'rgba(217,244,241,.75)', 'stroke-width': '1.5' }, fg);
   };
+  const gills = ()       => {
+    for (const flip of [-1, 1]) {
+      const gg = s('g', { class: 'fig-gill' });
+      for (let i = 0; i < 3; i++) {
+        s('path', { d: 'M' + (50 + 19 * flip) + ' ' + (58 + i * 6) + ' Q' + (50 + 25 * flip) + ' ' + (61 + i * 6) + ' ' + (50 + 19 * flip) + ' ' + (64 + i * 6),
+          fill: 'none', stroke: 'rgba(191,243,245,.65)', 'stroke-width': '1.8', 'stroke-linecap': 'round' }, gg);
+      }
+    }
+  };
+  const antenna = (x        , flip        )       => {
+    const ag = s('g', { class: 'fig-antenna' });
+    s('path', { d: 'M' + x + ' 30 Q' + (x + 8 * flip) + ' 16 ' + (x + 15 * flip) + ' 14', fill: 'none', stroke: dark, 'stroke-width': '3', 'stroke-linecap': 'round' }, ag);
+    s('circle', { cx: String(x + 16 * flip), cy: '13', r: '3.6', fill: '#BFF3F5', stroke: dark, 'stroke-width': '1.6', class: 'fig-glowdot' }, ag);
+  };
   if (type === 'pawn') {
-    s('path', { d: 'M31 86 Q26 44 50 40 Q74 44 69 86 Q50 93 31 86 Z', fill: skin, stroke: ink, 'stroke-width': '2.8', 'stroke-linejoin': 'round' });
-    s('path', { d: 'M50 40 Q58 44 62 58 Q60 76 52 88 Q64 82 68 70 Q70 48 50 40 Z', fill: 'rgba(11,48,60,.25)' });
-    fin('M50 42 Q44 24 30 20 Q42 30 44 42 Z', 'M47 40 Q40 30 34 25');
-    fin('M52 42 Q58 24 70 22 Q60 31 58 42 Z', 'M55 40 Q62 31 67 27');
-    eyes(56); mouth(66); scales([72, 79]); glowDots([[36, 64], [64, 64], [50, 84]]);
-    tentacle(34, -1); tentacle(66, 1);
+    fin('M48 44 Q40 22 24 17 Q38 29 41 44 Z', 'M45 41 Q37 29 30 23');
+    fin('M52 44 Q60 22 74 19 Q62 30 59 44 Z', 'M55 41 Q63 30 69 25');
+    antenna(42, -1); antenna(58, 1);
+    s('path', { d: 'M28 100 Q22 48 50 42 Q78 48 72 100 Q50 108 28 100 Z', fill: skin, stroke: ink, 'stroke-width': '2.9', 'stroke-linejoin': 'round' });
+    s('path', { d: 'M50 42 Q60 47 65 62 Q62 84 53 102 Q67 94 71 78 Q73 52 50 42 Z', fill: 'rgba(11,48,60,.25)' });
+    s('ellipse', { cx: '40', cy: '54', rx: '9', ry: '6', fill: 'rgba(234,251,252,.28)' });
+    eyes(60); mouth(71); gills(); scales([80, 88]); glowDots([[33, 70], [67, 70], [50, 96]]);
+    tentacle(32, -1); tentacle(68, 1);
   } else if (type === 'knight') {
-    fin('M48 46 Q36 14 16 10 Q34 28 38 48 Z', 'M44 42 Q32 26 22 17 M46 45 Q36 32 28 24');
-    fin('M52 46 Q64 14 84 10 Q66 28 62 48 Z', 'M56 42 Q68 26 78 17 M54 45 Q64 32 72 24');
-    s('path', { d: 'M33 87 Q29 48 50 42 Q71 48 67 87 Q50 93 33 87 Z', fill: dark, stroke: ink, 'stroke-width': '2.8', 'stroke-linejoin': 'round' });
-    s('path', { d: 'M38 58 Q50 50 62 58 L59 82 Q50 87 41 82 Z', fill: skin, opacity: '.75' });
-    eyes(56); mouth(66); scales([72]);
+    fin('M47 48 Q34 12 12 7 Q32 27 37 50 Z', 'M43 44 Q30 25 19 15 M45 47 Q34 32 25 23');
+    fin('M53 48 Q66 12 88 7 Q68 27 63 50 Z', 'M57 44 Q70 25 81 15 M55 47 Q66 32 75 23');
+    s('path', { d: 'M30 101 Q25 52 50 44 Q75 52 70 101 Q50 108 30 101 Z', fill: darkSkin, stroke: ink, 'stroke-width': '2.9', 'stroke-linejoin': 'round' });
+    s('path', { d: 'M36 62 Q50 53 64 62 L61 94 Q50 100 39 94 Z', fill: skin, opacity: '.8' });
+    eyes(60); mouth(71); gills(); scales([82]);
     const claw = s('g', { class: 'fig-weapon' });
-    s('path', { d: 'M65 62 Q78 56 88 46 M66 70 Q80 68 90 62', fill: 'none', stroke: pale, 'stroke-width': '5', 'stroke-linecap': 'round' }, claw);
-    s('path', { d: 'M88 46 L92 40 M90 62 L95 58', stroke: '#EAFBFC', 'stroke-width': '3.4', 'stroke-linecap': 'round' }, claw);
-    glowDots([[38, 76], [62, 78]]); tentacle(34, -1);
+    s('path', { d: 'M67 68 Q81 61 92 50 M68 78 Q83 76 94 69', fill: 'none', stroke: pale, 'stroke-width': '5.2', 'stroke-linecap': 'round' }, claw);
+    s('path', { d: 'M92 50 L97 43 M94 69 L99 65', stroke: '#EAFBFC', 'stroke-width': '3.6', 'stroke-linecap': 'round' }, claw);
+    s('path', { d: 'M33 70 Q22 66 15 58', fill: 'none', stroke: pale, 'stroke-width': '4.6', 'stroke-linecap': 'round' }, claw);
+    glowDots([[36, 88], [64, 90]]); tentacle(32, -1);
   } else if (type === 'bishop') {
-    s('path', { d: 'M31 87 Q28 38 50 31 Q72 38 69 87 Q50 93 31 87 Z', fill: dark, stroke: ink, 'stroke-width': '2.8', 'stroke-linejoin': 'round' });
-    s('path', { d: 'M34 46 Q50 24 66 46 Q59 35 50 37 Q41 35 34 46 Z', fill: '#0E323C', stroke: pale, 'stroke-width': '1.8' });
-    s('path', { d: 'M40 38 Q50 30 60 38', fill: 'none', stroke: pale, 'stroke-width': '1.6', 'stroke-dasharray': '3 2.4' });
-    eyes(52, '#BFF3F5'); mouth(62); scales([70, 78]);
-    s('path', { d: 'M78 90 L78 42', stroke: pale, 'stroke-width': '3.6', 'stroke-linecap': 'round' });
-    s('circle', { cx: '78', cy: '35', r: '7.5', fill: 'rgba(127,212,242,.22)', stroke: pale, 'stroke-width': '2.6' });
-    s('circle', { cx: '78', cy: '35', r: '3', fill: '#EAFBFC', class: 'fig-glowdot' });
-    tentacle(40, -1); tentacle(50, 1, .8); tentacle(60, -1);
+    s('path', { d: 'M28 101 Q24 42 50 34 Q76 42 72 101 Q50 108 28 101 Z', fill: darkSkin, stroke: ink, 'stroke-width': '2.9', 'stroke-linejoin': 'round' });
+    s('path', { d: 'M31 50 Q50 25 69 50 Q61 38 50 40 Q39 38 31 50 Z', fill: '#0E323C', stroke: pale, 'stroke-width': '1.9' });
+    s('path', { d: 'M38 42 Q50 33 62 42', fill: 'none', stroke: pale, 'stroke-width': '1.7', 'stroke-dasharray': '3 2.4' });
+    antenna(50, 1);
+    eyes(57, '#BFF3F5'); mouth(68); gills(); scales([78, 87]);
+    s('path', { d: 'M82 104 L82 50', stroke: pale, 'stroke-width': '3.8', 'stroke-linecap': 'round' });
+    s('circle', { cx: '82', cy: '42', r: '8.5', fill: 'rgba(127,212,242,.22)', stroke: pale, 'stroke-width': '2.6' });
+    s('circle', { cx: '82', cy: '42', r: '3.4', fill: '#EAFBFC', class: 'fig-glowdot' });
+    tentacle(38, -1); tentacle(50, 1, .8); tentacle(62, -1);
   } else if (type === 'rook') {
-    s('path', { d: 'M24 89 L29 50 L41 35 L61 35 L73 52 L77 89 Q50 95 24 89 Z', fill: 'url(#' + uid + 'shell)', stroke: ink, 'stroke-width': '2.8', 'stroke-linejoin': 'round' });
-    s('path', { d: 'M30 58 Q50 47 72 58 M32 72 Q50 62 70 72 M36 84 Q50 77 66 84', fill: 'none', stroke: pale, 'stroke-width': '2.4' });
-    s('path', { d: 'M41 35 L45 20 L55 20 L60 35 Z', fill: skin, stroke: ink, 'stroke-width': '2.4', 'stroke-linejoin': 'round' });
-    s('path', { d: 'M45 27 L56 27 M50 20 L50 35', stroke: dark, 'stroke-width': '1.6' });
-    for (const [x, y, r] of [[34, 64, 3], [66, 64, 2.4], [58, 80, 2.8], [40, 80, 2]]                              ) {
+    s('path', { d: 'M21 103 L27 56 L40 40 L61 40 L74 58 L79 103 Q50 110 21 103 Z', fill: 'url(#' + uid + 'shell)', stroke: ink, 'stroke-width': '2.9', 'stroke-linejoin': 'round' });
+    s('path', { d: 'M27 66 Q50 54 74 66 M29 82 Q50 71 72 82 M33 95 Q50 87 68 95', fill: 'none', stroke: pale, 'stroke-width': '2.5' });
+    s('path', { d: 'M40 40 L45 22 L56 22 L61 40 Z', fill: skin, stroke: ink, 'stroke-width': '2.4', 'stroke-linejoin': 'round' });
+    s('path', { d: 'M45 30 L57 30 M50 22 L50 40', stroke: dark, 'stroke-width': '1.7' });
+    for (const [x, y, r] of [[31, 73, 3.2], [69, 73, 2.6], [60, 90, 3], [38, 90, 2.2]]                              ) {
       s('circle', { cx: String(x), cy: String(y), r: String(r), fill: '#D9F4F1', stroke: ink, 'stroke-width': '1.2' });
       s('circle', { cx: String(x), cy: String(y), r: String(r * .42), fill: dark });
     }
-    eyes(47); mouth(56); glowDots([[50, 66]]);
-    tentacle(29, -1); tentacle(71, 1);
+    eyes(52); mouth(62); glowDots([[50, 75]]);
+    tentacle(26, -1); tentacle(74, 1);
   } else if (type === 'queen') {
-    fin('M36 44 Q26 14 8 8 Q28 24 38 42 Z', 'M34 40 Q24 24 14 15');
-    fin('M64 44 Q74 14 92 8 Q72 24 62 42 Z', 'M66 40 Q76 24 86 15');
-    fin('M50 40 Q50 12 38 4 Q56 10 57 36 Z', 'M50 34 Q48 20 43 11');
-    s('path', { d: 'M31 87 Q27 44 50 38 Q73 44 69 87 Q50 93 31 87 Z', fill: skin, stroke: ink, 'stroke-width': '2.8', 'stroke-linejoin': 'round' });
-    s('path', { d: 'M58 42 Q68 52 64 74 Q60 84 52 88 Q64 72 58 42 Z', fill: 'rgba(11,48,60,.24)' });
-    eyes(54); mouth(64);
-    for (const [x, y, r] of [[42, 76, 6], [52, 79, 7], [60, 74, 5], [47, 85, 5]]                              ) {
-      s('ellipse', { cx: String(x), cy: String(y), rx: String(r), ry: String(r + 2), fill: '#D9F4F1', stroke: dark, 'stroke-width': '1.8' });
-      s('circle', { cx: String(x - 1.5), cy: String(y - 2), r: '1.6', fill: '#FFFFFF' });
+    fin('M34 47 Q22 13 4 6 Q26 24 37 45 Z', 'M32 42 Q21 24 11 14');
+    fin('M66 47 Q78 13 96 6 Q74 24 63 45 Z', 'M68 42 Q79 24 89 14');
+    fin('M50 42 Q50 11 36 3 Q56 9 58 38 Z', 'M50 36 Q48 20 42 10');
+    antenna(40, -1); antenna(60, 1);
+    s('path', { d: 'M28 101 Q23 48 50 41 Q77 48 72 101 Q50 108 28 101 Z', fill: skin, stroke: ink, 'stroke-width': '2.9', 'stroke-linejoin': 'round' });
+    s('path', { d: 'M59 45 Q70 56 66 82 Q62 94 53 102 Q67 82 59 45 Z', fill: 'rgba(11,48,60,.24)' });
+    eyes(58); mouth(69); gills();
+    for (const [x, y, r] of [[40, 86, 6.5], [51, 90, 7.5], [61, 84, 5.5], [46, 97, 5.5]]                              ) {
+      s('ellipse', { cx: String(x), cy: String(y), rx: String(r), ry: String(r + 2.2), fill: '#D9F4F1', stroke: dark, 'stroke-width': '1.8' });
+      s('circle', { cx: String(x - 1.6), cy: String(y - 2.2), r: '1.7', fill: '#FFFFFF' });
+      s('circle', { cx: String(x + 1), cy: String(y + 1), r: '1.8', fill: 'rgba(87,183,196,.55)' });
     }
-    glowDots([[35, 62], [65, 62], [50, 44]]);
-    tentacle(32, -1); tentacle(68, 1);
+    glowDots([[32, 68], [68, 68], [50, 47]]);
+    tentacle(30, -1); tentacle(70, 1);
   } else {
-    fin('M38 42 Q30 16 16 12 Q34 26 42 40 Z', 'M37 38 Q28 25 21 18');
-    fin('M62 42 Q70 16 84 12 Q66 26 58 40 Z', 'M63 38 Q72 25 79 18');
-    s('path', { d: 'M26 89 Q20 42 50 35 Q80 42 74 89 Q50 95 26 89 Z', fill: dark, stroke: ink, 'stroke-width': '2.8', 'stroke-linejoin': 'round' });
-    s('path', { d: 'M29 53 Q50 40 71 53 M31 70 Q50 58 69 70 M36 83 Q50 75 64 83', fill: 'none', stroke: '#57B7C4', 'stroke-width': '2.6' });
-    s('circle', { cx: '50', cy: '60', r: '16', fill: 'none', stroke: 'rgba(159,216,222,.65)', 'stroke-width': '2', 'stroke-dasharray': '4 3', class: 'fig-core-ring' });
-    s('circle', { cx: '50', cy: '60', r: '12.5', fill: 'url(#' + uid + 'core)', stroke: '#EAFBFC', 'stroke-width': '2.6', class: 'fig-core' });
-    s('ellipse', { cx: '50', cy: '60', rx: '4.6', ry: '7', fill: '#0E323C' });
-    s('circle', { cx: '46', cy: '53', r: '2.6', fill: '#FFFFFF' });
-    s('path', { d: 'M38 48 Q44 54 42 60 M62 48 Q56 54 58 60 M42 72 Q47 67 50 68 Q53 67 58 72', fill: 'none', stroke: '#BFF3F5', 'stroke-width': '1.7' });
-    glowDots([[33, 62], [67, 62], [50, 40]]);
-    tentacle(29, -1); tentacle(71, 1);
+    fin('M36 45 Q27 15 12 10 Q32 25 41 43 Z', 'M35 41 Q25 26 18 18');
+    fin('M64 45 Q73 15 88 10 Q68 25 59 43 Z', 'M65 41 Q75 26 82 18');
+    antenna(42, -1); antenna(58, 1);
+    s('path', { d: 'M23 103 Q16 46 50 38 Q84 46 77 103 Q50 110 23 103 Z', fill: darkSkin, stroke: ink, 'stroke-width': '2.9', 'stroke-linejoin': 'round' });
+    s('path', { d: 'M26 58 Q50 44 74 58 M28 78 Q50 65 72 78 M33 93 Q50 84 67 93', fill: 'none', stroke: '#57B7C4', 'stroke-width': '2.7' });
+    s('circle', { cx: '50', cy: '68', r: '18', fill: 'none', stroke: 'rgba(159,216,222,.65)', 'stroke-width': '2', 'stroke-dasharray': '4 3', class: 'fig-core-ring' });
+    s('circle', { cx: '50', cy: '68', r: '14', fill: 'url(#' + uid + 'core)', stroke: '#EAFBFC', 'stroke-width': '2.7', class: 'fig-core' });
+    s('ellipse', { cx: '50', cy: '68', rx: '5.2', ry: '8', fill: '#0E323C' });
+    s('circle', { cx: '45.5', cy: '60.5', r: '2.8', fill: '#FFFFFF' });
+    s('path', { d: 'M36 54 Q43 61 41 68 M64 54 Q57 61 59 68 M40 82 Q46 76 50 77 Q54 76 60 82', fill: 'none', stroke: '#BFF3F5', 'stroke-width': '1.8' });
+    glowDots([[30, 70], [70, 70], [50, 44]]);
+    tentacle(26, -1); tentacle(74, 1);
   }
-  if (detail) scales([86]);
+  if (detail) scales([98]);
 }
-
 // ---------- character art (webp portraits + Irene video, graceful fallback) ----------
 function artFigure(side      , type        , trait = 'brave', cls = 'art-figure')      {
   const wrap = document.createElement('span');
@@ -8639,7 +8768,7 @@ function applyPreviewOverlay(pv                        )       {
     ghost.className = 'pv-ghost ' + g.side + ' pv-ghost-' + g.kind;
     ghost.setAttribute('aria-hidden', 'true');
     ghost.dataset.pieceId = g.pieceId;
-    ghost.appendChild(buildFigure(g.side, g.type, g.trait));
+    ghost.appendChild(buildUnitFigure(g.side, g.type, g.trait, 'idle'));
     const plate = document.createElement('span');
     plate.className = 'pv-ghost-plate';
     plate.textContent = SYMBOLS[g.side + '-' + g.type];
@@ -10519,8 +10648,99 @@ function ctlBoardRect()                                                         
   if (!r || !r.width || !r.height) return null;
   return r;
 }
-/** Pointer position -> board square (flip-aware; linear inside the board rect). */
+/**
+ * Oblique-camera geometry, read from the same CSS variables that drive
+ * #board.view-25 so hit-testing can never drift from the visuals.
+ * Board transform: perspective(d) translate(shift) scale(s) rotateX(tilt)
+ * rotateZ(roll), origin at the board centre. Returns null in 2D mode or
+ * when layout/computed style is unavailable (headless stub), and callers
+ * fall back to the linear rect mapping.
+ */
+                     
+                                                                   
+                                                               
+ 
+function ctlBoardGeometry()                   {
+  const board = el('board')       ;
+  const wrap = el('board-wrap')       ;
+  if (!board || !wrap || typeof getComputedStyle !== 'function') return null;
+  if (!String(board.className || '').includes('view-25')) return null;
+  const size = board.offsetWidth || board.clientWidth || 0;
+  if (!size || typeof wrap.getBoundingClientRect !== 'function') return null;
+  const wr = wrap.getBoundingClientRect();
+  if (!wr || !wr.width) return null;
+  const cs = getComputedStyle(board);
+  const num = (name        , fallback        )         => {
+    const v = parseFloat(cs.getPropertyValue(name));
+    return Number.isFinite(v) ? v : fallback;
+  };
+  const tilt = num('--board-tilt', 48) * Math.PI / 180;
+  if (!tilt) return null;
+  return {
+    // Untransformed board centre in client coordinates.
+    cx: wr.left + (board.offsetLeft || 0) + size / 2,
+    cy: wr.top + (board.offsetTop || 0) + size / 2,
+    size, tilt,
+    roll: num('--board-roll', -12) * Math.PI / 180,
+    scale: num('--board-scale', 0.72),
+    shiftX: num('--board-shift-x', -5.2) / 100 * size,
+    shiftY: num('--board-shift-y', -6) / 100 * size,
+    persp: num('--board-perspective', 820),
+  };
+}
+/**
+ * Forward projection: fractional display cell coords (col,row in 0..8)
+ * -> client point + perspective magnification. Used for FX particles so
+ * bursts land on the projected tile, not the layout tile.
+ */
+function ctlProjectBoardPoint(col        , row        , g           ) 
+                                        {
+  const cell = g.size / 8;
+  const u = (col - 4) * cell; const v = (row - 4) * cell;
+  const cr = Math.cos(g.roll); const sr = Math.sin(g.roll);
+  const x1 = u * cr - v * sr; const y1 = u * sr + v * cr; // rotateZ(roll)
+  const y2 = y1 * Math.cos(g.tilt); const z = y1 * Math.sin(g.tilt); // rotateX(tilt)
+  const qx = g.cx + g.shiftX + g.scale * x1;
+  const qy = g.cy + g.shiftY + g.scale * y2;
+  const mag = g.persp / (g.persp - g.scale * z);
+  return { x: g.cx + (qx - g.cx) * mag, y: g.cy + (qy - g.cy) * mag, mag };
+}
+/**
+ * Exact inverse of ctlProjectBoardPoint: client point -> fractional
+ * display cell coords, or null outside the board plane. Perspective
+ * couples depth into the screen position, so solve for z first:
+ * q = c + (p-c)*(1 - z/d) and z = scale*tan(tilt)*Y where Y is the
+ * pre-perspective board-plane Y; both are linear, one scalar solve.
+ */
+function ctlInverseBoardPoint(clientX        , clientY        , g           ) 
+                                      {
+  const ax = clientX - g.cx; const ay = clientY - g.cy;
+  const tanT = Math.tan(g.tilt);
+  // qy = cy + ay*(1-z/d); also qy = cy + shiftY + scale*Y, z = scale*tanT*Y
+  // => Y = (ay - shiftY - ay*scale*tanT*Y/d) / scale
+  const denom = g.scale + ay * g.scale * tanT / g.persp;
+  if (!denom) return null;
+  const Y = (ay - g.shiftY) / denom;
+  const z = g.scale * tanT * Y;
+  const qx = g.cx + ax * (1 - z / g.persp);
+  const X = (qx - g.cx - g.shiftX) / g.scale;
+  const y1 = Y / Math.cos(g.tilt);
+  const cr = Math.cos(g.roll); const sr = Math.sin(g.roll);
+  const u = X * cr + y1 * sr; const v = -X * sr + y1 * cr; // rotateZ(-roll)
+  const cell = g.size / 8;
+  const col = u / cell + 4; const row = v / cell + 4;
+  if (col < 0 || col >= 8 || row < 0 || row >= 8) return null;
+  return { col, row };
+}
+/** Pointer position -> board square (flip-aware; inverse oblique transform). */
 function ctlCellFromPoint(clientX        , clientY        )                                  {
+  const geom = ctlBoardGeometry();
+  if (geom) {
+    const hit = ctlInverseBoardPoint(clientX, clientY, geom);
+    if (!hit) return null;
+    const col = Math.floor(hit.col); const row = Math.floor(hit.row);
+    return { x: flipped ? 7 - col : col, y: flipped ? 7 - row : row };
+  }
   const r = ctlBoardRect();
   if (!r) return null;
   const col = Math.floor((clientX - r.left) / r.width * 8);
@@ -10546,9 +10766,12 @@ function ctlClearDragOver()       {
 }
 function ctlPlaceGhost(drag           , clientX        , clientY        )       {
   if (!drag.ghost) return;
-  const w = drag.cellPx;
+  // Ghost footprint matches the billboard piece: 122% x 144% of a cell,
+  // feet near the pointer so the drop cell reads under the shadow.
+  const w = drag.cellPx * 1.22;
+  const h = drag.cellPx * 1.44;
   drag.ghost.style.transform = 'translate(' + Math.round(clientX - w / 2) + 'px,' +
-    Math.round(clientY - w * 0.78) + 'px) scale(1.15)';
+    Math.round(clientY - h * 0.92) + 'px) scale(1.08)';
 }
 function ctlStartDragGhost(drag           , clientX        , clientY        )       {
   const piece = getPiece(state, drag.pieceId);
@@ -10556,17 +10779,20 @@ function ctlStartDragGhost(drag           , clientX        , clientY        )   
   // Select through the normal click path so hints/command panel stay in sync.
   if (selected !== drag.pieceId) onCell(drag.originX, drag.originY);
   const rect = ctlBoardRect();
-  drag.cellPx = rect ? rect.width / 8 : 64;
+  const geom = ctlBoardGeometry();
+  // Visual cell width under the oblique camera (layout cell x scale).
+  drag.cellPx = geom ? geom.size / 8 * geom.scale : rect ? rect.width / 8 : 64;
   const ghost = document.createElement('div');
   ghost.className = 'drag-ghost piece ' + piece.side + ' p-' + piece.type +
     ((piece.side === 'seaborn') !== flipped ? ' face-left' : ' face-right');
   ghost.setAttribute('aria-hidden', 'true');
   ghost.dataset.pieceId = piece.id;
-  ghost.style.width = Math.round(drag.cellPx) + 'px';
-  ghost.style.height = Math.round(drag.cellPx) + 'px';
+  ghost.style.width = Math.round(drag.cellPx * 1.22) + 'px';
+  ghost.style.height = Math.round(drag.cellPx * 1.44) + 'px';
+  ghost.style.zIndex = '80';
   const figWrap = document.createElement('span');
   figWrap.className = 'fig-wrap';
-  figWrap.appendChild(buildFigure(piece.side, piece.type, piece.trait));
+  figWrap.appendChild(buildUnitFigure(piece.side, piece.type, piece.trait, 'move'));
   ghost.appendChild(figWrap);
   const plate = document.createElement('span');
   plate.className = 'nameplate';
@@ -10606,9 +10832,13 @@ function ctlEndDragVisual(drag           , bounce         )       {
   // 拖出棋盤/非法格：平滑彈回原位再消失。
   const rect = ctlBoardRect();
   ghost.classList.add('drag-return');
-  if (rect) {
-    const col = flipped ? 7 - drag.originX : drag.originX;
-    const row = flipped ? 7 - drag.originY : drag.originY;
+  const col = flipped ? 7 - drag.originX : drag.originX;
+  const row = flipped ? 7 - drag.originY : drag.originY;
+  const geom = ctlBoardGeometry();
+  if (geom) {
+    const p = ctlProjectBoardPoint(col + 0.5, row + 1, geom);
+    ctlPlaceGhost({ ...drag, ghost }, p.x, p.y);
+  } else if (rect) {
     const cx = rect.left + (col + 0.5) * rect.width / 8;
     const cy = rect.top + (row + 0.5) * rect.height / 8;
     ctlPlaceGhost({ ...drag, ghost }, cx, cy + drag.cellPx * 0.28);
@@ -10926,6 +11156,614 @@ function wireControls()       {
 }
 wireControls();
 
+// web/modules/sprites.ts — concatenation unit of the web bundle (see scripts/build-web.mjs).
+// Modules share one scope in bundle order; this file is not loaded directly
+// (ES modules would fail under file:// CORS), bundle.js is the artifact.
+// Dual-track unit art: optional sprite sheets in web/art/sprites/ take
+// priority over the built-in chibi SVG. Detection order per unit:
+//   1. art/sprites/manifest.json entry (frames/size/scale/anchor/fps)
+//   2. probe art/sprites/<unitId>-idle.webp (+ optional -attack.webp)
+// Missing files, failed loads, file:// fetch blocks and headless stubs
+// all degrade silently to the new SVG figure — never an error, never
+// the old toy-soldier art. Sheets are horizontal strips played at 12fps
+// via background-position steps(); only transform/opacity animate.
+// See web/art/sprites/README.md for the naming + manifest contract.
+                       
+                                                           
+                                                                            
+ 
+                      
+                                          
+                           
+                             
+ 
+const SPRITE_UNITS           = [];
+for (const side of ['tribunal', 'seaborn']) {
+  for (const type of ['pawn', 'knight', 'bishop', 'rook', 'queen', 'king']) {
+    SPRITE_UNITS.push(side + '-' + type);
+  }
+}
+const spriteCache = new Map                    ();
+let spriteManifestPromise                                             = null;
+
+function spriteSheetFrom(raw     , unitId        , kind        )              {
+  const r = (raw && typeof raw === 'object') ? raw : {};
+  const num = (v     , fallback        )         => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : fallback;
+  };
+  return {
+    file: typeof r.file === 'string' && r.file ? r.file : unitId + '-' + kind + '.webp',
+    frames: Math.max(1, Math.round(num(r.frames, 1))),
+    fps: num(r.fps, 12),
+    scale: num(r.scale, 1),
+    anchorX: Number.isFinite(Number(r.anchorX)) ? Number(r.anchorX) : 0.5,
+    anchorY: Number.isFinite(Number(r.anchorY)) ? Number(r.anchorY) : 0.92,
+    frameWidth: num(r.frameWidth, 256),
+    frameHeight: num(r.frameHeight, 302),
+  };
+}
+function spriteManifest()                                      {
+  if (spriteManifestPromise) return spriteManifestPromise;
+  spriteManifestPromise = (async ()                                      => {
+    try {
+      if (typeof fetch !== 'function') return null;
+      if (typeof window !== 'undefined' && window.location
+        && window.location.protocol === 'file:') return null;
+      const res = await fetch('art/sprites/manifest.json', { cache: 'no-cache' });
+      if (!res || !res.ok) return null;
+      const data = await res.json();
+      return (data && typeof data === 'object' && data.units) ? data.units : null;
+    } catch { return null; }
+  })();
+  return spriteManifestPromise;
+}
+function spriteProbe(file        )                   {
+  return new Promise((resolve) => {
+    try {
+      if (typeof Image !== 'function') { resolve(false); return; }
+      const img = new Image();
+      img.onload = () => resolve(true);
+      img.onerror = () => resolve(false);
+      img.src = 'art/sprites/' + file;
+    } catch { resolve(false); }
+  });
+}
+/** Resolve one unit's sheets once; updates every live node afterwards. */
+function ensureSprite(unitId        )       {
+  if (spriteCache.has(unitId)) return;
+  const entry             = { status: 'pending', idle: null, attack: null };
+  spriteCache.set(unitId, entry);
+  void (async ()                => {
+    const manifest = await spriteManifest();
+    const declared = manifest ? manifest[unitId] : null;
+    const idle = spriteSheetFrom(declared && declared.idle, unitId, 'idle');
+    const attack = spriteSheetFrom(declared && declared.attack, unitId, 'attack');
+    // A declared sheet is verified by loading it; an undeclared unit is
+    // probed by convention name. Either way failure means SVG fallback.
+    if (await spriteProbe(idle.file)) {
+      entry.idle = idle;
+      entry.status = 'ready';
+      if (await spriteProbe(attack.file)) entry.attack = attack;
+    } else {
+      entry.status = 'missing';
+    }
+    spriteRefreshDom(unitId);
+  })();
+}
+function spriteApplyToNode(node             )       {
+  const unitId = node.dataset.spriteUnit || '';
+  const entry = spriteCache.get(unitId);
+  const sheetEl = node.children && node.children[1]                           ;
+  if (!entry || !sheetEl) return;
+  node.dataset.spriteStatus = entry.status;
+  if (entry.status !== 'ready' || !entry.idle) {
+    node.classList.remove('sprite-on');
+    return;
+  }
+  const wantAttack = node.dataset.spriteAnim === 'attack' && entry.attack;
+  const sheet = wantAttack ? entry.attack                : entry.idle;
+  node.classList.add('sprite-on');
+  node.classList.toggle('sprite-attack', !!wantAttack);
+  if (sheetEl.style && typeof sheetEl.style.setProperty === 'function') {
+    sheetEl.style.setProperty('background-image', 'url("art/sprites/' + sheet.file + '")');
+    sheetEl.style.setProperty('--frames', String(sheet.frames));
+    sheetEl.style.setProperty('--sprite-dur', (sheet.frames / sheet.fps).toFixed(3) + 's');
+    sheetEl.style.setProperty('--sprite-scale', String(sheet.scale));
+    sheetEl.style.setProperty('transform-origin',
+      Math.round(sheet.anchorX * 100) + '% ' + Math.round(sheet.anchorY * 100) + '%');
+  }
+  sheetEl.dataset.frames = String(sheet.frames);
+  sheetEl.dataset.fps = String(sheet.fps);
+}
+function spriteRefreshDom(unitId        )       {
+  if (typeof document.querySelectorAll !== 'function') return;
+  document.querySelectorAll('[data-sprite-unit="' + unitId + '"]')
+    .forEach((node) => spriteApplyToNode(node               ));
+  const status = el('sprite-preview-status');
+  if (status) status.textContent = spriteStatusText();
+}
+function spriteStatusText()         {
+  let ready = 0; let missing = 0; let pending = 0;
+  for (const unitId of SPRITE_UNITS) {
+    const entry = spriteCache.get(unitId);
+    if (!entry || entry.status === 'pending') pending++;
+    else if (entry.status === 'ready') ready++;
+    else missing++;
+  }
+  return 'Sprite 偵測：' + ready + ' 兵種使用序列幀、' + missing
+    + ' 兵種使用內建 Q 版 SVG' + (pending ? '、' + pending + ' 偵測中' : '')
+    + '。把圖集放進 web/art/sprites/ 並寫 manifest.json 即可替換，缺檔不報錯。';
+}
+/**
+ * Board/drag/ghost figure: SVG fallback + sprite sheet overlay.
+ * animState 'attack'/'skill' prefers the -attack sheet when present.
+ */
+function buildUnitFigure(side      , type        , trait = 'brave', animState = 'idle')      {
+  const unitId = side + '-' + type;
+  const wrap = document.createElement('span');
+  wrap.className = 'unit-figure';
+  wrap.dataset.spriteUnit = unitId;
+  wrap.dataset.spriteAnim = (animState === 'attack' || animState === 'skill') ? 'attack' : 'idle';
+  wrap.dataset.spriteStatus = 'pending';
+  wrap.appendChild(buildFigure(side, type, trait));
+  const sheet = document.createElement('span');
+  sheet.className = 'sprite-sheet';
+  sheet.setAttribute('aria-hidden', 'true');
+  wrap.appendChild(sheet);
+  ensureSprite(unitId);
+  spriteApplyToNode(wrap               );
+  return wrap;
+}
+
+// ---------- settings preview: 12 units on oblique tiles ----------
+// Each tile reuses the board camera variables (perspective 820, tilt 48,
+// roll -12, billboard counter-rotation) so proportion, contact shadow
+// and head overhang can be judged exactly as on the real board.
+let spritePreviewAnim = 'idle';
+function renderSpritePreview()       {
+  const host = el('sprite-preview');
+  if (!host) return;
+  host.innerHTML = '';
+  const bar = document.createElement('div');
+  bar.className = 'sprite-preview-bar';
+  const status = document.createElement('span');
+  status.id = 'sprite-preview-status';
+  status.className = 'muted';
+  status.textContent = spriteStatusText();
+  bar.appendChild(status);
+  const modes                     = [
+    ['idle', '待機'], ['move', '移動'], ['attack', '攻擊'], ['hit', '受擊'],
+  ];
+  for (const [mode, label] of modes) {
+    const btn = document.createElement('button');
+    btn.setAttribute('type', 'button');
+    btn.className = 'sprite-preview-btn' + (spritePreviewAnim === mode ? ' active' : '');
+    btn.dataset.previewAnim = mode;
+    btn.textContent = label;
+    btn.setAttribute('aria-pressed', spritePreviewAnim === mode ? 'true' : 'false');
+    btn.addEventListener('click', () => {
+      spritePreviewAnim = mode;
+      renderSpritePreview();
+    });
+    bar.appendChild(btn);
+  }
+  host.appendChild(bar);
+  const grid = document.createElement('div');
+  grid.className = 'sprite-preview-grid';
+  grid.dataset.previewAnim = spritePreviewAnim;
+  const terrains = ['light', 'normal', 'sea'];
+  SPRITE_UNITS.forEach((unitId, i) => {
+    const [side, type] = unitId.split('-')                  ;
+    const tile = document.createElement('div');
+    tile.className = 'sprite-preview-tile';
+    tile.dataset.unit = unitId;
+    const scene = document.createElement('div');
+    scene.className = 'sprite-preview-scene';
+    const plane = document.createElement('div');
+    plane.className = 'sprite-preview-plane terrain-' + terrains[i % 3];
+    const piece = document.createElement('span');
+    piece.className = 'piece ' + side + ' p-' + type + ' anim-' + spritePreviewAnim +
+      (side === 'seaborn' ? ' face-left' : ' face-right');
+    piece.dataset.pieceId = 'preview-' + unitId;
+    if (piece.style && typeof piece.style.setProperty === 'function') {
+      piece.style.setProperty('--phase', '-' + (i * 0.23).toFixed(2) + 's');
+    }
+    const figWrap = document.createElement('span');
+    figWrap.className = 'fig-wrap';
+    figWrap.appendChild(buildUnitFigure(side, type, 'brave', spritePreviewAnim));
+    piece.appendChild(figWrap);
+    const plate = document.createElement('span');
+    plate.className = 'nameplate';
+    plate.textContent = SYMBOLS[unitId];
+    piece.appendChild(plate);
+    plane.appendChild(piece);
+    scene.appendChild(plane);
+    tile.appendChild(scene);
+    const caption = document.createElement('div');
+    caption.className = 'sprite-preview-caption';
+    caption.textContent = sideLabel(side) + PIECE_NAMES[side][type] + '｜' + unitId;
+    tile.appendChild(caption);
+    grid.appendChild(tile);
+  });
+  host.appendChild(grid);
+}
+
+// web/modules/mobile-battle.ts — concatenation unit of the web bundle.
+// Mobile battle shell (<=768px, or coarse pointer up to 1024px): the
+// board owns the full 100dvh viewport; navigation, side art, long
+// battle log and the bottom skill panel are hidden by CSS and replaced
+// with a floating capsule HUD, a radial piece menu, large-type info
+// cards and single-thumb floating actions. Desktop layout is untouched:
+// every node here renders only when isMobileBattle() matches, and all
+// actions reuse onCell / castWithCharge / submit (no rule duplication).
+let mobileMenuOpen = false;
+let mobileRadialPieceId                = null;
+let mobileSkillPieceId                = null;
+let mobileInfo                                                  = null;
+
+function isMobileBattle()          {
+  try {
+    return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      && window.matchMedia('(max-width: 768px), (pointer: coarse) and (max-width: 1024px)').matches;
+  } catch { return false; }
+}
+function mobileCloseOverlays()       {
+  mobileMenuOpen = false;
+  mobileRadialPieceId = null;
+  mobileInfo = null;
+}
+function mobileResetAfterCast()       {
+  mobileCloseOverlays();
+  mobileSkillPieceId = null;
+}
+function mobileBtn(cls        , label        , fn            )              {
+  const btn = document.createElement('button');
+  btn.setAttribute('type', 'button');
+  btn.className = cls;
+  btn.textContent = label;
+  btn.setAttribute('aria-label', label);
+  btn.addEventListener('click', fn);
+  return btn;
+}
+/**
+ * Board tap interception for the mobile shell. Returns true when the
+ * tap was consumed (radial/info open-close, direct skill cast); false
+ * falls through to the normal onCell move/preview/cast flow.
+ */
+function mobileOnCell(x        , y        )          {
+  if (typeof ctlDrag !== 'undefined' && ctlDrag) return false; // drag selects normally
+  const piece = pieceAt(state, x, y);
+  if (myTurn() && state.phase === 'skill' && !spectating) {
+    const hit = pvSkillCellHit(x, y);
+    if (hit.skill && mobileSkillPieceId === hit.skill.pieceId) {
+      const action = hit.skill;
+      mobileResetAfterCast();
+      castWithCharge('skill', action.pieceId, {
+        kind: 'skill', pieceId: action.pieceId,
+        targetPieceId: action.targetPieceId || undefined,
+        targetX: action.targetX ?? undefined, targetY: action.targetY ?? undefined,
+      }, displayLabel(action.label));
+      return true;
+    }
+    if ((hit.skill && previewSkill && previewSkill.label === hit.skill.label)
+      || (hit.card && previewCard && previewCard.label === hit.card.label)) {
+      mobileResetAfterCast(); // second tap casts through onCell
+      return false;
+    }
+    if (hit.skill || hit.card) return false; // first tap previews + highlights
+  }
+  if (piece && piece.side !== mySide && !spectating) {
+    const capture = selected && state.phase === 'move'
+      ? legalMoves(state).some((m) => m.pieceId === selected && m.toX === x && m.toY === y)
+      : false;
+    if (capture) return false;
+    commandPieceId = piece.id; commandCollapsed = false; commandRenderKey = '';
+    mobileRadialPieceId = null;
+    mobileInfo = { kind: 'enemy', pieceId: piece.id };
+    render();
+    return true;
+  }
+  if (piece && piece.side === mySide && !spectating && !isOver()) {
+    commandPieceId = piece.id; commandCollapsed = false; commandRenderKey = '';
+    if (state.phase === 'move' && myTurn() && !isTrapped(state, piece)) {
+      selected = piece.id;
+      clearHoverPreview();
+    }
+    mobileInfo = null;
+    mobileRadialPieceId = piece.id;
+    playSound('select');
+    render();
+    return true;
+  }
+  if (!piece && (mobileInfo || mobileRadialPieceId || mobileMenuOpen)) {
+    // A legal destination tap moves/casts; only true blank taps close.
+    const legalDest = selected && state.phase === 'move'
+      ? legalMoves(state).some((m) => m.pieceId === selected && m.toX === x && m.toY === y)
+      : false;
+    if (legalDest) { mobileCloseOverlays(); return false; }
+    mobileCloseOverlays();
+    render();
+    return true;
+  }
+  return false;
+}
+function mobileSkillActions(pieceId        )                {
+  if (!myTurn() || state.phase !== 'skill' || spectating) return [];
+  return legalSkills(state).filter((a) => a.pieceId === pieceId);
+}
+function mobileInfoCard()                     {
+  if (!mobileInfo) return null;
+  const card = document.createElement('div');
+  const piece = mobileInfo.pieceId ? getPiece(state, mobileInfo.pieceId) : null;
+  const dispRow = piece ? (flipped ? 7 - piece.y : piece.y) : 7;
+  card.className = 'mobile-info-card ' + (dispRow <= 3 ? 'card-bottom' : 'card-top');
+  card.dataset.infoKind = mobileInfo.kind;
+  card.setAttribute('role', 'dialog');
+  card.setAttribute('aria-label', '說明卡');
+  card.addEventListener('dblclick', () => { mobileInfo = null; render(); });
+  const close = mobileBtn('mobile-info-close', '關閉', () => { mobileInfo = null; render(); });
+  card.appendChild(close);
+  const title = document.createElement('div');
+  title.className = 'mobile-info-title';
+  const body = document.createElement('div');
+  body.className = 'mobile-info-body';
+  const addLine = (text        )       => {
+    const line = document.createElement('p');
+    line.textContent = text;
+    body.appendChild(line);
+  };
+  if (mobileInfo.kind === 'report') {
+    title.textContent = '戰報';
+    addLine((el('status')?.textContent || '') + '');
+    addLine(el('log')?.textContent || message);
+    const cap = el('captured')?.textContent;
+    if (cap) addLine(cap);
+  } else if (mobileInfo.kind === 'cards') {
+    title.textContent = '判令卡';
+    const seen = new Set        ();
+    for (const action of legalCards(state)) {
+      if (seen.has(action.label)) continue;
+      seen.add(action.label);
+      const def = CARD_DEFS.find((d) => d.id === action.cardId);
+      const btn = mobileBtn('mobile-card-btn',
+        action.cardName + '｜' + displayLabel(action.label.replace(action.cardName + '：', '')),
+        () => {
+          previewCard = action; previewSkill = null;
+          commandRenderKey = '';
+          mobileCloseOverlays();
+          message = '判令卡預覽：' + displayLabel(action.label) + '。再點一次目標格確認打出。';
+          render();
+        });
+      if (def) btn.title = def.desc;
+      body.appendChild(btn);
+    }
+    if (!seen.size) addLine('目前沒有可打出的判令卡。');
+  } else if (piece) {
+    const def = SKILL_DEFS[piece.side][piece.type];
+    const name = sideLabel(piece.side) + PIECE_NAMES[piece.side][piece.type];
+    if (mobileInfo.kind === 'skill') {
+      title.textContent = def.name + '｜' + name;
+      addLine('成本 ' + resourceLabel(piece.side) + ' ' + def.cost
+        + '｜冷卻 ' + def.cooldown + ' 回合'
+        + (piece.cooldown > 0 ? '（剩 ' + piece.cooldown + '）' : '（就緒）'));
+      addLine(def.desc);
+      const actions = mobileSkillActions(piece.id);
+      if (actions.length) {
+        addLine('合法目標 ' + actions.length + ' 個，選定後點亮起的格子施放。');
+        const cast = mobileBtn('mobile-info-primary', '選擇目標施放', () => {
+          mobileSkillPieceId = piece.id;
+          mobileCloseOverlays();
+          message = '技能「' + def.name + '」：點亮起的格子施放。';
+          render();
+        });
+        body.appendChild(cast);
+      } else {
+        addLine(state.phase === 'skill'
+          ? '目前不可施放（資源不足、冷卻中或受困）。'
+          : '移動後進入技能階段即可施放。');
+      }
+    } else if (mobileInfo.kind === 'enemy') {
+      title.textContent = name + '｜' + TRAIT_NAMES[piece.trait];
+      addLine('位置 ' + coordName(piece.x, piece.y)
+        + '｜技能「' + def.name + '」成本 ' + resourceLabel(piece.side) + ' ' + def.cost
+        + '、冷卻 ' + def.cooldown + (piece.cooldown > 0 ? '（剩 ' + piece.cooldown + '）' : '（就緒）'));
+      addLine(def.desc);
+      const threats = legalMoves(state, piece.side).filter((m) => m.pieceId === piece.id);
+      const captures = threats.filter((m) => m.captureId)
+        .map((m) => { const v = getPiece(state, m.captureId          ); return v ? PIECE_NAMES[v.side][v.type] : ''; })
+        .filter(Boolean);
+      addLine('威脅範圍：下回合可移動 ' + threats.length + ' 格'
+        + (captures.length ? '，可吃掉 ' + [...new Set(captures)].join('、') : '，目前吃不到你的棋子') + '。');
+      const flags = [
+        willBeTrapped(state, piece) ? '受困中' : '',
+        piece.marked ? '已被標記' : '',
+        piece.type === 'king' && piece.shield ? '核心護盾尚存' : '',
+      ].filter(Boolean);
+      if (flags.length) addLine(flags.join('｜'));
+    } else {
+      title.textContent = name + '｜' + TRAIT_NAMES[piece.trait];
+      addLine('位置 ' + coordName(piece.x, piece.y)
+        + '｜技能「' + def.name + '」' + resourceLabel(piece.side) + ' ' + def.cost
+        + '／冷卻 ' + def.cooldown + (piece.cooldown > 0 ? '（剩 ' + piece.cooldown + '）' : '（就緒）'));
+      addLine(def.desc);
+      const flags = [
+        willBeTrapped(state, piece) ? '受困：本回合不能移動／技能' : '',
+        piece.marked ? '已被標記' : '',
+        piece.type === 'king' && piece.shield ? '核心護盾尚存' : '',
+      ].filter(Boolean);
+      if (flags.length) addLine(flags.join('｜'));
+      body.appendChild(mobileBtn('mobile-info-primary', '技能說明', () => {
+        mobileInfo = { kind: 'skill', pieceId: piece.id };
+        render();
+      }));
+    }
+  }
+  card.appendChild(title);
+  card.appendChild(body);
+  return card;
+}
+function mobileRadial()                     {
+  if (!mobileRadialPieceId) return null;
+  const piece = getPiece(state, mobileRadialPieceId);
+  if (!piece || !piece.alive) return null;
+  const col = flipped ? 7 - piece.x : piece.x;
+  const row = flipped ? 7 - piece.y : piece.y;
+  const host = document.createElement('div');
+  host.className = 'mobile-radial';
+  host.dataset.pieceId = piece.id;
+  // Fan inward from edges/corners so buttons never clip off-screen.
+  const dx = col <= 1 ? 1 : col >= 6 ? -1 : 0;
+  const dy = row <= 1 ? 1 : row >= 6 ? -1 : -0.55;
+  const base = Math.atan2(dy, dx === 0 ? 0.001 : dx);
+  host.dataset.fan = (row <= 1 ? 'top' : row >= 6 ? 'bottom' : 'mid')
+    + '-' + (col <= 1 ? 'left' : col >= 6 ? 'right' : 'center');
+  const geom = typeof ctlBoardGeometry === 'function' ? ctlBoardGeometry() : null;
+  const vw = (typeof window !== 'undefined' && window.innerWidth) || 390;
+  const vh = (typeof window !== 'undefined' && window.innerHeight) || 844;
+  let px = (col + 0.5) / 8 * vw;
+  let py = vh * 0.22 + (row + 0.5) / 8 * vw * 0.62;
+  if (geom) {
+    const p = ctlProjectBoardPoint(col + 0.5, row + 0.5, geom);
+    px = p.x; py = p.y;
+  }
+  px = Math.max(112, Math.min(vw - 112, px));
+  py = Math.max(150, Math.min(vh - 150, py));
+  if (host.style && typeof host.style.setProperty === 'function') {
+    host.style.setProperty('left', Math.round(px) + 'px');
+    host.style.setProperty('top', Math.round(py) + 'px');
+  }
+  const actions = mobileSkillActions(piece.id);
+  const items                                                   = [
+    {
+      label: '技能', cls: 'mobile-radial-btn radial-skill' + (actions.length ? ' ready' : ''),
+      fn: () => {
+        // Tapping the same icon again closes the info card.
+        mobileInfo = mobileInfo && mobileInfo.kind === 'skill' && mobileInfo.pieceId === piece.id
+          ? null : { kind: 'skill', pieceId: piece.id };
+        render();
+      },
+    },
+    {
+      label: '詳情', cls: 'mobile-radial-btn radial-info',
+      fn: () => {
+        mobileInfo = mobileInfo && mobileInfo.kind === 'piece' && mobileInfo.pieceId === piece.id
+          ? null : { kind: 'piece', pieceId: piece.id };
+        render();
+      },
+    },
+    {
+      label: '取消', cls: 'mobile-radial-btn radial-cancel',
+      fn: () => {
+        mobileCloseOverlays();
+        mobileSkillPieceId = null;
+        selected = null; commandPieceId = null; commandRenderKey = '';
+        previewSkill = null; previewCard = null;
+        render();
+      },
+    },
+  ];
+  items.forEach((item, i) => {
+    const btn = mobileBtn(item.cls, item.label, item.fn);
+    const angle = base + (i - 1) * 0.92;
+    const radius = 82;
+    if (btn.style && typeof btn.style.setProperty === 'function') {
+      btn.style.setProperty('transform', 'translate(-50%,-50%) translate('
+        + Math.round(Math.cos(angle) * radius) + 'px,'
+        + Math.round(Math.sin(angle) * radius) + 'px)');
+    }
+    btn.dataset.angle = String(Math.round(angle * 180 / Math.PI));
+    host.appendChild(btn);
+  });
+  return host;
+}
+function renderMobileBattle()       {
+  const host = el('mobile-battle');
+  if (!host) return;
+  if (!isMobileBattle() || currentView !== 'game') {
+    host.innerHTML = '';
+    host.dataset.state = 'off';
+    return;
+  }
+  host.innerHTML = '';
+  host.dataset.state = 'on';
+  host.dataset.phase = state.phase;
+  // Top capsule: round / tide countdown, resources, phase, menu.
+  const capsule = document.createElement('div');
+  capsule.className = 'mobile-capsule';
+  const late = lateGameRoundFor(state.difficulty);
+  const toLate = late - state.round;
+  const round = document.createElement('span');
+  round.className = 'mobile-capsule-round';
+  round.textContent = '第' + state.round + '回合'
+    + (isOver() ? '｜結束' : toLate > 0 ? '｜滿潮倒數' + toLate : '｜滿潮決戰');
+  capsule.appendChild(round);
+  const res = document.createElement('span');
+  res.className = 'mobile-capsule-res';
+  res.textContent = '燈火 ' + state.resources.tribunal + ' vs 潮力 ' + state.resources.seaborn;
+  capsule.appendChild(res);
+  const phase = document.createElement('span');
+  phase.className = 'mobile-capsule-phase';
+  phase.textContent = isOver() ? '結算'
+    : spectating ? '觀戰'
+    : myTurn() ? (state.phase === 'move' ? '移動' : '技能')
+    : mode === 'online' ? '等待對手' : '海嗣行動';
+  capsule.appendChild(phase);
+  capsule.appendChild(mobileBtn('mobile-menu-btn', '選單', () => {
+    mobileMenuOpen = !mobileMenuOpen;
+    render();
+  }));
+  host.appendChild(capsule);
+  if (mobileMenuOpen) {
+    const menu = document.createElement('div');
+    menu.className = 'mobile-menu';
+    menu.setAttribute('role', 'menu');
+    const item = (label        , fn            )       => {
+      menu.appendChild(mobileBtn('mobile-menu-item', label, () => { mobileMenuOpen = false; fn(); }));
+    };
+    item('悔棋', () => { el('undo')?.dispatchEvent(new Event('click')); });
+    item(mode === 'online' ? '投降' : '投降／重開', () => {
+      if (mode === 'online') el('resign')?.dispatchEvent(new Event('click'));
+      else el('restart')?.dispatchEvent(new Event('click'));
+    });
+    item('戰報', () => { mobileInfo = { kind: 'report', pieceId: null }; render(); });
+    item(settings.view25 ? '視角：2.5D' : '視角：2D', () => { el('view-toggle')?.dispatchEvent(new Event('click')); });
+    item('翻轉棋盤', () => { el('flip')?.dispatchEvent(new Event('click')); });
+    item('設定', () => { showView('settings'); });
+    item('關閉選單', () => { render(); });
+    host.appendChild(menu);
+  }
+  const radial = mobileRadial();
+  if (radial) host.appendChild(radial);
+  const card = mobileInfoCard();
+  if (card) host.appendChild(card);
+  // Floating verdict-card button (bottom-left) when a card is playable.
+  const cards = myTurn() && state.phase === 'skill' && !spectating ? legalCards(state) : [];
+  if (cards.length) {
+    const fab = mobileBtn('mobile-cards-fab', '判令', () => {
+      mobileInfo = mobileInfo && mobileInfo.kind === 'cards' ? null : { kind: 'cards', pieceId: null };
+      render();
+    });
+    fab.dataset.count = String(new Set(cards.map((c) => c.cardId)).size);
+    host.appendChild(fab);
+  }
+  // Single end-turn FAB (bottom-right), only on the player's turn;
+  // warm gold ring during the skill phase.
+  if (myTurn() && !spectating && !isOver()) {
+    const end = mobileBtn(
+      'mobile-end-fab' + (state.phase === 'skill' ? ' skill-phase' : ''),
+      '結束回合',
+      () => {
+        if (state.phase !== 'skill' || pendingSubmit || casting) return;
+        mobileResetAfterCast();
+        message = '回合結束。';
+        submit({ kind: 'endTurn' });
+      });
+    (end                     ).disabled = state.phase !== 'skill' || pendingSubmit || casting;
+    host.appendChild(end);
+  }
+}
+
 // web/app.ts (thin entry) — concatenation unit of the web bundle (see scripts/build-web.mjs).
 // Modules share one scope in bundle order; this file is not loaded directly
 // (ES modules would fail under file:// CORS), bundle.js is the artifact.
@@ -11076,6 +11914,7 @@ renderShell();
 showView('home');
 say('start');
 render();
+renderSpritePreview();
 startAmbience(); startParallax(); syncArtVideos();
 if (typeof window.setInterval === 'function') {
   window.setInterval(() => {

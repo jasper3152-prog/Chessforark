@@ -25,7 +25,16 @@
   --ease-mech:cubic-bezier(.2,.9,.25,1); --ease-out:cubic-bezier(.16,1,.3,1);
   --ease-soft:cubic-bezier(.22,.72,.24,1);
   --dur-fast:.14s; --dur:.28s; --dur-view:.42s;
-  --board-tilt:34deg;
+  /* Fixed oblique 2.5D camera (single source of truth; 2D zeroes via
+     .view-2d). Board: perspective() translate scale rotateX(tilt)
+     rotateZ(roll). Billboard inverse order: rotateZ(-roll) rotateX(-tilt). */
+  --board-tilt:48deg; --board-roll:-12deg; --board-scale:.72;
+  --board-shift-x:-5.2%; --board-shift-y:-6%; --board-perspective:820px;
+  --board-inset:14px; --piece-w:122%; --piece-ratio:1.18;
+  --board-transform:perspective(var(--board-perspective))
+    translate(var(--board-shift-x),var(--board-shift-y)) scale(var(--board-scale))
+    rotateX(var(--board-tilt)) rotateZ(var(--board-roll));
+  --billboard:rotateZ(calc(var(--board-roll) * -1)) rotateX(calc(var(--board-tilt) * -1));
 }
 html[data-theme="lantern"]{--panel:#37312A;--panel-3:#2C2721;--panel-4:#453D31;--line:#5A5042;--cyan:#FFC95E;--cyan-dim:#9A7422}
 html[data-theme="deepsea"]{--bg:#0D1A1E;--panel:#22363C;--panel-2:#101E23;--panel-3:#1A2C32;--panel-4:#2C454D;--line:#3D5A63;--warm:#7FD4C4}
@@ -222,19 +231,39 @@ body.anim #tide-banner.show{animation:view-in var(--dur) var(--ease-out) both}
 .settlement-stars{font-size:34px; letter-spacing:.3em; color:var(--warm)}
 .settlement-stars .off{color:var(--faint)}
 
-/* ---------- 2.5D board ---------- */
-#board-scene{width:min(94vw,640px); margin:0 auto; perspective:1100px; perspective-origin:50% 30%}
+/* ---------- 2.5D board: fixed oblique camera, floating stone platform ---------- */
+#board-scene{width:min(94vw,640px); margin:0 auto; perspective:820px; perspective-origin:50% 42%}
 #board-wrap{position:relative; padding:14px 14px 22px; background:var(--panel-2); border:1px solid var(--line);
-  box-shadow:var(--shadow-board)}
+  box-shadow:var(--shadow-board); overflow:visible}
+/* Deep-sea shadow pool under the floating platform (never blocks input). */
+#board-wrap::before{content:""; position:absolute; left:4%; right:4%; top:9%; height:72%;
+  pointer-events:none; border-radius:50%;
+  background:radial-gradient(ellipse at 50% 46%,rgba(6,24,32,.88) 0 42%,rgba(14,50,60,.55) 58%,transparent 74%)}
 #board-wrap::after{content:""; position:absolute; left:0; right:0; bottom:0; height:12px;
   background:repeating-linear-gradient(90deg,#262626 0 26px,#1B1B1B 26px 52px); border-top:2px solid var(--line)}
 #board{
+  position:relative;
   display:grid; grid-template-columns:repeat(8,1fr); grid-template-rows:repeat(8,1fr);
   width:100%; aspect-ratio:1; border:2px solid var(--line); background:var(--sea-deep);
-  transform-style:preserve-3d; transition:transform .45s var(--ease-mech);
+  transform-style:preserve-3d; transform-origin:50% 50%;
+  transition:transform .45s var(--ease-mech),margin-bottom .45s var(--ease-mech);
 }
-#board.view-25{transform:rotateX(var(--board-tilt))}
-#board.view-2d{transform:none}
+/* Projected board is ~65% of layout height; pull following legend up. */
+#board.view-25{transform:var(--board-transform); margin-bottom:-13%}
+#board.view-2d{--board-tilt:0deg; --board-roll:0deg; --board-scale:1;
+  --board-shift-x:0%; --board-shift-y:0%; transform:none; margin-bottom:0}
+/* Platform thickness: front + right stone cut faces extruded below the
+   board plane (-Z), strata bands + sea-dark base. Decorative only. */
+#board.view-25::before,#board.view-25::after{content:""; position:absolute; pointer-events:none;
+  backface-visibility:visible}
+#board.view-25::before{left:-2px; right:-2px; top:100%; height:34px; z-index:-1;
+  transform-origin:50% 0; transform:rotateX(-90deg);
+  background:linear-gradient(180deg,#7D776B 0 18%,#57534A 18% 42%,#3A3833 42% 68%,#14262E 68% 100%);
+  box-shadow:inset 0 3px 0 rgba(242,193,78,.35)}
+#board.view-25::after{left:100%; top:-2px; bottom:-2px; width:34px; z-index:-1;
+  transform-origin:0 50%; transform:rotateY(90deg);
+  background:linear-gradient(90deg,#6E695E 0 20%,#4A4740 20% 48%,#2C2A26 48% 72%,#0E323C 72% 100%);
+  box-shadow:inset 3px 0 0 rgba(159,216,222,.22)}
 #board.over-lose{filter:saturate(.7) brightness(.92)}
 #result-banner{position:absolute; left:14px; right:14px; top:38%; z-index:8; text-align:center;
   padding:14px 16px; background:var(--panel-2); border:1px solid var(--warm); color:var(--warm-soft);
@@ -256,6 +285,13 @@ body.anim #result-banner.anim{animation:banner-in .4s var(--ease-out) both}
 .terrain-light.dark{background:#D9B45E}
 .terrain-sea{background:var(--sea)}
 .terrain-sea.dark{background:var(--sea-deep)}
+/* Micro elevation in 2.5D: light tiles float on a warm gold rim, sea
+   tiles sink into a dark swell. 2D keeps every tile coplanar. */
+#board.view-25 .cell.terrain-light{transform:translateZ(5px);
+  box-shadow:inset 0 0 0 3px rgba(255,233,168,.85),inset 0 -7px 0 rgba(138,100,20,.55)}
+#board.view-25 .cell.terrain-sea{transform:translateZ(-5px);
+  box-shadow:inset 0 0 0 2px rgba(8,32,42,.8),inset 0 10px 14px rgba(4,18,24,.65)}
+#board.view-25 .coord,#board.view-25 .badge{transform:var(--billboard); transform-origin:50% 50%}
 .cell.frontier{box-shadow:inset 0 0 0 2px rgba(255,233,168,.55)}
 .terrain-sea.frontier{box-shadow:inset 0 0 0 2px rgba(159,216,222,.6)}
 /* sea: flowing wave stripes + breathing foam edge (transform/opacity only) */
@@ -309,12 +345,18 @@ body.anim #board.anim .cell.fx-capture::before{border-color:var(--orange)}
 body.anim #board.anim .cell.fx-tide::before{border-color:var(--sea-foam)}
 @keyframes ring-expand{0%{opacity:.95; transform:translate(-50%,-50%) scale(.55)}100%{opacity:0; transform:translate(-50%,-50%) scale(1.1)}}
 
-/* ---------- mini figures (original geometric SVG, animated parts) ---------- */
-.piece{position:relative; z-index:3; pointer-events:none; width:min(88%,64px); aspect-ratio:1;
+/* ---------- chibi figures: 2.3-head layered SVG / sprite, billboarded ---------- */
+/* Visual width 122% of the cell, height 122%*1.18=144%: the head rises
+   ~44% of a cell above the tile's top edge. Feet anchor at 50% 92%. */
+.piece{position:relative; z-index:3; pointer-events:auto; flex:none;
+  width:var(--piece-w); max-width:none; aspect-ratio:100/118;
   display:flex; align-items:flex-end; justify-content:center; transform-origin:50% 92%}
-#board.view-25 .piece{transform:rotateX(calc(var(--board-tilt) * -1)) translateY(6%)}
+#board.view-2d .piece{width:104%}
+#board.view-25 .piece{transform:var(--billboard) translateY(4%)}
 .piece .fig{width:100%; height:100%; overflow:visible; display:block}
-.piece .fig-wrap{display:block; width:100%; height:100%}
+.piece .fig-wrap{display:block; width:100%; height:100%; position:relative}
+.unit-figure{display:block; width:100%; height:100%; position:relative}
+.unit-figure .fig{position:absolute; inset:0}
 .fig-body,.fig-lantern,.fig-tentacle{transform-box:fill-box}
 .fig-body{transform-origin:50% 92%}
 .piece .fig-shadow{fill:rgba(8,10,10,.42)}

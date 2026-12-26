@@ -46,6 +46,20 @@ function render(): void {
     addPreview(previewSkill.targetPieceId, previewSkill.targetX, previewSkill.targetY);
   }
   if (previewCard && myTurn() && state.phase === 'skill') addPreview(previewCard.targetPieceId, previewCard.targetX, previewCard.targetY);
+  // Skill-ready glow + mobile target highlight share one legalSkills pass.
+  const skillReadyIds = new Set<string>();
+  const mobileTargets = new Set<string>();
+  if (myTurn() && state.phase === 'skill' && !spectating) {
+    for (const a of legalSkills(state)) {
+      skillReadyIds.add(a.pieceId);
+      if (typeof mobileSkillPieceId !== 'undefined' && mobileSkillPieceId === a.pieceId) {
+        const tp = a.targetPieceId ? getPiece(state, a.targetPieceId) : null;
+        const tx = a.targetX !== null ? a.targetX : tp ? tp.x : null;
+        const ty = a.targetY !== null ? a.targetY : tp ? tp.y : null;
+        if (tx !== null && ty !== null) mobileTargets.add(tx + ',' + ty);
+      }
+    }
+  }
   boardEl.className = (settings.view25 && !settings.reduced ? 'view-25' : 'view-2d') +
     (settings.anim && !settings.reduced ? ' anim' : '') +
     (isOver() && effectiveWinner() ? (effectiveWinner() === mySide ? ' over-win' : ' over-lose') : '');
@@ -111,6 +125,7 @@ function render(): void {
       if (piece && piece.id === selected) cell.classList.add('selected');
       if (piece && piece.id === commandPieceId) cell.classList.add('command-focus');
       if (previewCells.has(x + ',' + y)) cell.classList.add('skill-preview-range');
+      if (mobileTargets.has(x + ',' + y)) cell.classList.add('mobile-skill-target');
       if (previewFocusCell === x + ',' + y) cell.classList.add('skill-preview-target');
       if (lastTo && lastTo.x === x && lastTo.y === y) cell.classList.add('last-to');
       if (showFx && lastFx && lastFx.x === x && lastFx.y === y) {
@@ -156,21 +171,38 @@ function render(): void {
           ? (piece.side === effectiveWinner() ? 'anim-victory' : 'anim-down')
           : trapped ? 'anim-trapped'
           : showFx && fxPieceId === piece.id && fxState ? 'anim-' + fxState : 'anim-idle';
+        const skillReady = skillReadyIds.has(piece.id);
         span.className = 'piece ' + piece.side + ' p-' + piece.type + ' ' + animState +
           (piece.side === 'tribunal' && piece.type === 'queen' ? ' irene' : '') +
           (trapped ? ' trapped' : '') +
+          (skillReady ? ' skill-ready' : '') +
           ((piece.side === 'seaborn') !== flipped ? ' face-left' : ' face-right');
         span.setAttribute('aria-hidden', 'true');
         span.dataset.pieceId = piece.id;
         span.dataset.animState = animState;
+        span.dataset.row = String(r);
+        // Billboard occlusion: front display rows paint over back rows.
+        if (span.style) span.style.zIndex = String(10 + r);
         if (span.style && typeof span.style.setProperty === 'function') {
           let h = 0; for (const ch of piece.id) h = (h * 31 + ch.charCodeAt(0)) % 260;
           span.style.setProperty('--phase', '-' + (h / 100) + 's');
         }
         const figWrap = document.createElement('span');
         figWrap.className = 'fig-wrap';
-        figWrap.appendChild(buildFigure(piece.side, piece.type, piece.trait));
+        figWrap.appendChild(buildUnitFigure(piece.side, piece.type, piece.trait,
+          animState.replace('anim-', '')));
         span.appendChild(figWrap);
+        if (skillReady) {
+          const ring = document.createElement('span');
+          ring.className = 'skill-ready-ring';
+          ring.setAttribute('aria-hidden', 'true');
+          span.appendChild(ring);
+          const skillBadge = document.createElement('span');
+          skillBadge.className = 'skill-ready-badge';
+          skillBadge.setAttribute('aria-hidden', 'true');
+          skillBadge.textContent = '技';
+          span.appendChild(skillBadge);
+        }
         const plate = document.createElement('span');
         plate.className = 'nameplate';
         plate.textContent = SYMBOLS[piece.side + '-' + piece.type];
@@ -240,6 +272,7 @@ function render(): void {
   if (declineBtn) declineBtn.hidden = !(mode === 'online' && drawOfferBy && drawOfferBy !== myUserId);
   renderSettlement();
   renderThumbBar();
+  renderMobileBattle();
   applyPreviewOverlay(activeTacticalPreview());
   renderPreviewPanel(activeTacticalPreview());
   renderOnlineLobby();
@@ -300,6 +333,7 @@ function skillIconSvg(side: Side, type: string): string {
 
 function castWithCharge(kind: 'skill' | 'card', actorId: string | null, event: GameEvent, label: string): void {
   if (casting || pendingSubmit) return;
+  if (typeof mobileResetAfterCast === 'function') mobileResetAfterCast();
   trailFadeOut(); // Phase 4 己方施放技能/判令卡，軌跡淡出
   const actor = actorId ? getPiece(state, actorId) : null;
   message = (kind === 'skill' ? '技能蓄力：' : '判令卡：') + label;

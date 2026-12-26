@@ -43,8 +43,99 @@ function ctlBoardRect(): { left: number; top: number; width: number; height: num
   if (!r || !r.width || !r.height) return null;
   return r;
 }
-/** Pointer position -> board square (flip-aware; linear inside the board rect). */
+/**
+ * Oblique-camera geometry, read from the same CSS variables that drive
+ * #board.view-25 so hit-testing can never drift from the visuals.
+ * Board transform: perspective(d) translate(shift) scale(s) rotateX(tilt)
+ * rotateZ(roll), origin at the board centre. Returns null in 2D mode or
+ * when layout/computed style is unavailable (headless stub), and callers
+ * fall back to the linear rect mapping.
+ */
+interface BoardGeom {
+  cx: number; cy: number; size: number; tilt: number; roll: number;
+  scale: number; shiftX: number; shiftY: number; persp: number;
+}
+function ctlBoardGeometry(): BoardGeom | null {
+  const board = el('board') as any;
+  const wrap = el('board-wrap') as any;
+  if (!board || !wrap || typeof getComputedStyle !== 'function') return null;
+  if (!String(board.className || '').includes('view-25')) return null;
+  const size = board.offsetWidth || board.clientWidth || 0;
+  if (!size || typeof wrap.getBoundingClientRect !== 'function') return null;
+  const wr = wrap.getBoundingClientRect();
+  if (!wr || !wr.width) return null;
+  const cs = getComputedStyle(board);
+  const num = (name: string, fallback: number): number => {
+    const v = parseFloat(cs.getPropertyValue(name));
+    return Number.isFinite(v) ? v : fallback;
+  };
+  const tilt = num('--board-tilt', 48) * Math.PI / 180;
+  if (!tilt) return null;
+  return {
+    // Untransformed board centre in client coordinates.
+    cx: wr.left + (board.offsetLeft || 0) + size / 2,
+    cy: wr.top + (board.offsetTop || 0) + size / 2,
+    size, tilt,
+    roll: num('--board-roll', -12) * Math.PI / 180,
+    scale: num('--board-scale', 0.72),
+    shiftX: num('--board-shift-x', -5.2) / 100 * size,
+    shiftY: num('--board-shift-y', -6) / 100 * size,
+    persp: num('--board-perspective', 820),
+  };
+}
+/**
+ * Forward projection: fractional display cell coords (col,row in 0..8)
+ * -> client point + perspective magnification. Used for FX particles so
+ * bursts land on the projected tile, not the layout tile.
+ */
+function ctlProjectBoardPoint(col: number, row: number, g: BoardGeom):
+  { x: number; y: number; mag: number } {
+  const cell = g.size / 8;
+  const u = (col - 4) * cell; const v = (row - 4) * cell;
+  const cr = Math.cos(g.roll); const sr = Math.sin(g.roll);
+  const x1 = u * cr - v * sr; const y1 = u * sr + v * cr; // rotateZ(roll)
+  const y2 = y1 * Math.cos(g.tilt); const z = y1 * Math.sin(g.tilt); // rotateX(tilt)
+  const qx = g.cx + g.shiftX + g.scale * x1;
+  const qy = g.cy + g.shiftY + g.scale * y2;
+  const mag = g.persp / (g.persp - g.scale * z);
+  return { x: g.cx + (qx - g.cx) * mag, y: g.cy + (qy - g.cy) * mag, mag };
+}
+/**
+ * Exact inverse of ctlProjectBoardPoint: client point -> fractional
+ * display cell coords, or null outside the board plane. Perspective
+ * couples depth into the screen position, so solve for z first:
+ * q = c + (p-c)*(1 - z/d) and z = scale*tan(tilt)*Y where Y is the
+ * pre-perspective board-plane Y; both are linear, one scalar solve.
+ */
+function ctlInverseBoardPoint(clientX: number, clientY: number, g: BoardGeom):
+  { col: number; row: number } | null {
+  const ax = clientX - g.cx; const ay = clientY - g.cy;
+  const tanT = Math.tan(g.tilt);
+  // qy = cy + ay*(1-z/d); also qy = cy + shiftY + scale*Y, z = scale*tanT*Y
+  // => Y = (ay - shiftY - ay*scale*tanT*Y/d) / scale
+  const denom = g.scale + ay * g.scale * tanT / g.persp;
+  if (!denom) return null;
+  const Y = (ay - g.shiftY) / denom;
+  const z = g.scale * tanT * Y;
+  const qx = g.cx + ax * (1 - z / g.persp);
+  const X = (qx - g.cx - g.shiftX) / g.scale;
+  const y1 = Y / Math.cos(g.tilt);
+  const cr = Math.cos(g.roll); const sr = Math.sin(g.roll);
+  const u = X * cr + y1 * sr; const v = -X * sr + y1 * cr; // rotateZ(-roll)
+  const cell = g.size / 8;
+  const col = u / cell + 4; const row = v / cell + 4;
+  if (col < 0 || col >= 8 || row < 0 || row >= 8) return null;
+  return { col, row };
+}
+/** Pointer position -> board square (flip-aware; inverse oblique transform). */
 function ctlCellFromPoint(clientX: number, clientY: number): { x: number; y: number } | null {
+  const geom = ctlBoardGeometry();
+  if (geom) {
+    const hit = ctlInverseBoardPoint(clientX, clientY, geom);
+    if (!hit) return null;
+    const col = Math.floor(hit.col); const row = Math.floor(hit.row);
+    return { x: flipped ? 7 - col : col, y: flipped ? 7 - row : row };
+  }
   const r = ctlBoardRect();
   if (!r) return null;
   const col = Math.floor((clientX - r.left) / r.width * 8);
@@ -70,9 +161,12 @@ function ctlClearDragOver(): void {
 }
 function ctlPlaceGhost(drag: DragState, clientX: number, clientY: number): void {
   if (!drag.ghost) return;
-  const w = drag.cellPx;
+  // Ghost footprint matches the billboard piece: 122% x 144% of a cell,
+  // feet near the pointer so the drop cell reads under the shadow.
+  const w = drag.cellPx * 1.22;
+  const h = drag.cellPx * 1.44;
   drag.ghost.style.transform = 'translate(' + Math.round(clientX - w / 2) + 'px,' +
-    Math.round(clientY - w * 0.78) + 'px) scale(1.15)';
+    Math.round(clientY - h * 0.92) + 'px) scale(1.08)';
 }
 function ctlStartDragGhost(drag: DragState, clientX: number, clientY: number): void {
   const piece = getPiece(state, drag.pieceId);
@@ -80,17 +174,20 @@ function ctlStartDragGhost(drag: DragState, clientX: number, clientY: number): v
   // Select through the normal click path so hints/command panel stay in sync.
   if (selected !== drag.pieceId) onCell(drag.originX, drag.originY);
   const rect = ctlBoardRect();
-  drag.cellPx = rect ? rect.width / 8 : 64;
+  const geom = ctlBoardGeometry();
+  // Visual cell width under the oblique camera (layout cell x scale).
+  drag.cellPx = geom ? geom.size / 8 * geom.scale : rect ? rect.width / 8 : 64;
   const ghost = document.createElement('div');
   ghost.className = 'drag-ghost piece ' + piece.side + ' p-' + piece.type +
     ((piece.side === 'seaborn') !== flipped ? ' face-left' : ' face-right');
   ghost.setAttribute('aria-hidden', 'true');
   ghost.dataset.pieceId = piece.id;
-  ghost.style.width = Math.round(drag.cellPx) + 'px';
-  ghost.style.height = Math.round(drag.cellPx) + 'px';
+  ghost.style.width = Math.round(drag.cellPx * 1.22) + 'px';
+  ghost.style.height = Math.round(drag.cellPx * 1.44) + 'px';
+  ghost.style.zIndex = '80';
   const figWrap = document.createElement('span');
   figWrap.className = 'fig-wrap';
-  figWrap.appendChild(buildFigure(piece.side, piece.type, piece.trait));
+  figWrap.appendChild(buildUnitFigure(piece.side, piece.type, piece.trait, 'move'));
   ghost.appendChild(figWrap);
   const plate = document.createElement('span');
   plate.className = 'nameplate';
@@ -130,9 +227,13 @@ function ctlEndDragVisual(drag: DragState, bounce: boolean): void {
   // 拖出棋盤/非法格：平滑彈回原位再消失。
   const rect = ctlBoardRect();
   ghost.classList.add('drag-return');
-  if (rect) {
-    const col = flipped ? 7 - drag.originX : drag.originX;
-    const row = flipped ? 7 - drag.originY : drag.originY;
+  const col = flipped ? 7 - drag.originX : drag.originX;
+  const row = flipped ? 7 - drag.originY : drag.originY;
+  const geom = ctlBoardGeometry();
+  if (geom) {
+    const p = ctlProjectBoardPoint(col + 0.5, row + 1, geom);
+    ctlPlaceGhost({ ...drag, ghost }, p.x, p.y);
+  } else if (rect) {
     const cx = rect.left + (col + 0.5) * rect.width / 8;
     const cy = rect.top + (row + 0.5) * rect.height / 8;
     ctlPlaceGhost({ ...drag, ghost }, cx, cy + drag.cellPx * 0.28);

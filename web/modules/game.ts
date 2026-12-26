@@ -4,6 +4,7 @@
 // cell input, AI turns, submit/adopt game state.
 function onCell(x: number, y: number): void {
   if (pendingSubmit) { pendingFocus = false; message = '上一步還在同步中，稍候。'; render(); return; }
+  if (typeof isMobileBattle === 'function' && isMobileBattle() && mobileOnCell(x, y)) return;
   if (myTurn() && state.phase === 'skill' && !spectating) {
     // Board skill/card targets mirror the panel: first click previews the
     // zero-guess outcome on the board, second click confirms the cast.

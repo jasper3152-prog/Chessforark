@@ -219,7 +219,7 @@ function applyPreviewOverlay(pv: TacticalPreview | null): void {
     ghost.className = 'pv-ghost ' + g.side + ' pv-ghost-' + g.kind;
     ghost.setAttribute('aria-hidden', 'true');
     ghost.dataset.pieceId = g.pieceId;
-    ghost.appendChild(buildFigure(g.side, g.type, g.trait));
+    ghost.appendChild(buildUnitFigure(g.side, g.type, g.trait, 'idle'));
     const plate = document.createElement('span');
     plate.className = 'pv-ghost-plate';
     plate.textContent = SYMBOLS[g.side + '-' + g.type];

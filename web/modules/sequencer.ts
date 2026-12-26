@@ -62,8 +62,17 @@ function spawnBoardFx(kind: string, side: string, skill: string, cellX: number, 
   const by = (board as HTMLElement).offsetTop || 14;
   const dispX = flipped ? 7 - cellX : cellX;
   const dispY = flipped ? 7 - cellY : cellY;
-  const cx = bx + (dispX + 0.5) * bw / 8;
-  const cy = by + (dispY + 0.5) * bw / 8 * (settings.view25 ? 0.86 : 1);
+  // Particles live on the wrap canvas: project the tile centre through
+  // the oblique camera so bursts land on the visible tile.
+  let cx = bx + (dispX + 0.5) * bw / 8;
+  let cy = by + (dispY + 0.5) * bw / 8;
+  const geom = typeof ctlBoardGeometry === 'function' ? ctlBoardGeometry() : null;
+  if (geom && wrap) {
+    const wr = (wrap as HTMLElement).getBoundingClientRect();
+    const p = ctlProjectBoardPoint(dispX + 0.5, dispY + 0.5, geom);
+    cx = p.x - wr.left;
+    cy = p.y - wr.top - bw / 16; // burst at the figure's feet, not tile centre
+  }
   const base = kind === 'capture' || kind === 'shieldbreak' || kind === 'corehit' ? 86
     : kind === 'skill' || kind === 'card' || kind === 'promotion' ? 78
     : kind === 'tide' || kind === 'trapped' ? 58 : 34;
@@ -390,7 +399,8 @@ function seqGhostEl(g: { side: Side; type: string; trait: string }, cls: string)
   ghost.setAttribute('aria-hidden', 'true');
   const inner = document.createElement('span');
   inner.className = 'seq-ghost-inner';
-  inner.appendChild(buildFigure(g.side, g.type, g.trait));
+  inner.appendChild(buildUnitFigure(g.side, g.type, g.trait,
+    cls.includes('victim') ? 'hit' : 'move'));
   const plate = document.createElement('span');
   plate.className = 'nameplate';
   plate.textContent = SYMBOLS[g.side + '-' + g.type] || '';
@@ -399,10 +409,14 @@ function seqGhostEl(g: { side: Side; type: string; trait: string }, cls: string)
   return ghost;
 }
 function seqPlace(elx: HTMLElement, x: number, y: number, cell: number): void {
-  elx.style.width = Math.round(cell * 0.94) + 'px';
-  elx.style.height = Math.round(cell * 0.94) + 'px';
-  elx.style.transform = 'translate(' + Math.round((seqDisp(x) + 0.03) * cell) + 'px,' +
-    Math.round((seqDisp(y) + 0.03) * cell) + 'px)';
+  // Same footprint as a board piece: 122% wide, 144% tall, feet on the
+  // tile's bottom edge, front rows above back rows.
+  elx.style.width = Math.round(cell * 1.22) + 'px';
+  elx.style.height = Math.round(cell * 1.44) + 'px';
+  elx.style.zIndex = String(10 + seqDisp(y));
+  elx.dataset.row = String(seqDisp(y));
+  elx.style.transform = 'translate(' + Math.round((seqDisp(x) - 0.11) * cell) + 'px,' +
+    Math.round((seqDisp(y) - 0.44) * cell) + 'px)';
 }
 interface SeqStage {
   stage: HTMLElement; cell: number;
@@ -501,8 +515,15 @@ function seqAnimateGlides(view: SeqStage, ms: number, gen: number): void {
       const [x, y] = pos(glide, t);
       const lift = Math.sin(Math.PI * Math.min(1, t)) * cell * 0.38;
       const scale = 1 + Math.sin(Math.PI * Math.min(1, t)) * 0.1;
-      ghost.style.transform = 'translate(' + Math.round((seqDisp(x) + 0.03) * cell) + 'px,' +
-        Math.round((seqDisp(y) + 0.03) * cell - lift) + 'px) scale(' + scale.toFixed(3) + ')';
+      // Face the travel direction; occlusion follows the display row.
+      const dx = (glide.toX - glide.fromX) * (flipped ? -1 : 1);
+      if (dx !== 0) {
+        ghost.classList.toggle('face-left', dx < 0);
+        ghost.classList.toggle('face-right', dx > 0);
+      }
+      ghost.style.zIndex = String(10 + Math.round(seqDisp(y)));
+      ghost.style.transform = 'translate(' + Math.round((seqDisp(x) - 0.11) * cell) + 'px,' +
+        Math.round((seqDisp(y) - 0.44) * cell - lift) + 'px) scale(' + scale.toFixed(3) + ')';
     }
   };
   if (typeof window.requestAnimationFrame !== 'function' || ms <= 0) { draw(1); return; }

@@ -148,6 +148,7 @@ renderShell();
 showView('home');
 say('start');
 render();
+renderSpritePreview();
 startAmbience(); startParallax(); syncArtVideos();
 if (typeof window.setInterval === 'function') {
   window.setInterval(() => {

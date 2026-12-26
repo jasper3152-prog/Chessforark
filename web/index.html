@@ -188,6 +188,7 @@
                 <span><i class="swatch sw-pv-threat"></i>驚嘆號＝反吃威脅</span>
               </div>
               <p class="shortcut-hints" id="shortcut-hints" aria-label="快捷鍵提示">拖曳棋子落子 · Space 確認／結束回合 · Z 悔棋 · F 翻轉 · 1–4 預選技能／判令卡 · Esc／右鍵取消 · 演出中長按或按住 Space 快轉 ×2</p>
+              <div id="choices" aria-label="升變與連跳選擇"></div>
               <p class="muted" id="board-help">先移動一顆棋子，再由任一友軍放一次技能或判令卡（或結束回合）。踏入敵對地板受困一回合，但獲得 1 資源。擊破對方核心獲勝；核心有護盾擋第一次攻擊。48 回合未分勝負依領地＋子力裁定。鍵盤：方向鍵移動焦點，Enter 或空白鍵選取／移動。陣營形狀：審判庭＝切角方座＋白名牌，海嗣＝波浪圓座＋虛線名牌，不只靠顏色分辨。</p>
             </div>
           </div>
@@ -206,7 +207,6 @@
             <div id="line"></div>
             <div id="log" aria-live="polite"></div>
             <div id="captured"></div>
-            <div id="choices"></div>
             <div id="skills"></div>
             <div id="cards"></div>
           </section>
@@ -311,6 +311,7 @@
           </section>
         </aside>
       </div>
+      <div id="mobile-battle" aria-label="手機戰鬥介面"></div>
       <div id="thumb-bar" role="group" aria-label="底部拇指操作列">
         <button type="button" id="thumb-confirm" class="btn-primary" disabled>確認移動</button>
         <button type="button" id="thumb-skill" disabled>技能</button>
@@ -375,6 +376,11 @@
             <label class="toggle"><input type="checkbox" id="set-lines2" checked> 顯示</label></div>
         </div>
         <p class="muted" style="margin-top:10px">效能降級：裝置效能較低或開啟「減少動態」時，自動切換 2D 視角並停止背景粒子；隨時可在此手動改回。系統的 prefers-reduced-motion 設定一律優先。</p>
+      </section>
+      <section class="panel" aria-label="角色預覽">
+        <div class="panel-head"><h2>角色預覽</h2><span class="panel-en">Unit Preview // Oblique 2.5D</span><span class="panel-code">SET-03</span></div>
+        <p class="muted">12 兵種在 48° 斜視格上的比例、接觸陰影與待機／移動／攻擊／受擊動畫。放入 web/art/sprites/ 的序列幀圖集會自動優先於內建 Q 版 SVG，缺檔不報錯（格式見該目錄 README）。</p>
+        <div id="sprite-preview" aria-label="12 兵種斜視預覽"></div>
       </section>
     </section>
   </main>
